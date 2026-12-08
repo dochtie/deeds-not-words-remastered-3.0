@@ -620,6 +620,15 @@ export class SoundEngine {
       case 'chant':
         this.synthChant(ctx, dest, now);
         break;
+      case 'glass_shatter':
+        this.synthGlassShatter(ctx, dest, now);
+        break;
+      case 'chalk_scrape':
+        this.synthChalkScrape(ctx, dest, now);
+        break;
+      case 'disguise_swap':
+        this.synthDisguiseSwap(ctx, dest, now);
+        break;
       default: {
         const _exhaustive: never = name;
         void _exhaustive;
@@ -1386,6 +1395,65 @@ export class SoundEngine {
 
       osc.start(now);
       osc.stop(now + 0.3);
+    }
+  }
+
+  private synthGlassShatter(ctx: AudioContext, dest: AudioNode, now: number): void {
+    // Crisp stone-on-pane crack + sparkling cascading glass tinkles
+    this.playNoiseBurst(ctx, dest, now, 0.14, 3400, 'highpass', 0.24);
+    this.playNoiseBurst(ctx, dest, now + 0.04, 0.22, 4800, 'bandpass', 0.15);
+
+    const shardFreqs = [2480, 3190, 2860, 3920, 4460];
+    for (let i = 0; i < shardFreqs.length; i += 1) {
+      const t = now + 0.025 + i * 0.042;
+      const osc = ctx.createOscillator();
+      osc.type = i % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(shardFreqs[i], t);
+      osc.frequency.exponentialRampToValueAtTime(shardFreqs[i] * 0.78, t + 0.14);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.09, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.18);
+    }
+  }
+
+  private synthChalkScrape(ctx: AudioContext, dest: AudioNode, now: number): void {
+    // Dry gritty chalk strokes across Edinburgh flagstones
+    const strokes = [
+      { delay: 0.0, dur: 0.11, freq: 1950 },
+      { delay: 0.12, dur: 0.12, freq: 2350 },
+      { delay: 0.25, dur: 0.10, freq: 1800 },
+    ];
+    for (const s of strokes) {
+      this.playNoiseBurst(ctx, dest, now + s.delay, s.dur, s.freq, 'bandpass', 0.14);
+    }
+  }
+
+  private synthDisguiseSwap(ctx: AudioContext, dest: AudioNode, now: number): void {
+    // Quick cloth hat-swap rustle followed by a reassuring 2-note stealth chime
+    this.playNoiseBurst(ctx, dest, now, 0.14, 1400, 'bandpass', 0.13);
+    const notes = [523.25, 659.25]; // C5 -> E5
+    for (let i = 0; i < notes.length; i += 1) {
+      const t = now + 0.09 + i * 0.085;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i], t);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.22);
     }
   }
 

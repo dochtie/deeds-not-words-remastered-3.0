@@ -9,6 +9,9 @@ export interface InputSnapshot {
   muteJustPressed: boolean; // M
   scrapbookJustPressed: boolean; // P
   pauseJustPressed: boolean; // Escape
+  leafletJustPressed: boolean; // G
+  chalkJustPressed: boolean; // C
+  stoneJustPressed: boolean; // Q
   orbitDeltaX: number;
   orbitDeltaY: number;
 }
@@ -56,6 +59,9 @@ export class InputManager {
   private muteQueued = false;
   private scrapbookQueued = false;
   private pauseQueued = false;
+  private leafletQueued = false;
+  private chalkQueued = false;
+  private stoneQueued = false;
 
   // Mouse-drag orbit state
   private isDragging = false;
@@ -77,6 +83,9 @@ export class InputManager {
     muteJustPressed: false,
     scrapbookJustPressed: false,
     pauseJustPressed: false,
+    leafletJustPressed: false,
+    chalkJustPressed: false,
+    stoneJustPressed: false,
     orbitDeltaX: 0,
     orbitDeltaY: 0,
   };
@@ -168,6 +177,9 @@ export class InputManager {
     this.snapshot.muteJustPressed = this.muteQueued;
     this.snapshot.scrapbookJustPressed = this.scrapbookQueued;
     this.snapshot.pauseJustPressed = this.pauseQueued;
+    this.snapshot.leafletJustPressed = this.leafletQueued;
+    this.snapshot.chalkJustPressed = this.chalkQueued;
+    this.snapshot.stoneJustPressed = this.stoneQueued;
     this.snapshot.orbitDeltaX = clamp(
       this.orbitDeltaX,
       -MAX_ORBIT_DELTA_PER_FRAME,
@@ -187,6 +199,9 @@ export class InputManager {
     this.muteQueued = false;
     this.scrapbookQueued = false;
     this.pauseQueued = false;
+    this.leafletQueued = false;
+    this.chalkQueued = false;
+    this.stoneQueued = false;
     this.orbitDeltaX = 0;
     this.orbitDeltaY = 0;
 
@@ -228,6 +243,9 @@ export class InputManager {
     this.muteQueued = false;
     this.scrapbookQueued = false;
     this.pauseQueued = false;
+    this.leafletQueued = false;
+    this.chalkQueued = false;
+    this.stoneQueued = false;
     this.isDragging = false;
     this.activePointerId = null;
     this.orbitDeltaX = 0;
@@ -340,6 +358,12 @@ export class InputManager {
       this.muteQueued = true;
     } else if (code === 'KeyP' || keyLower === 'p') {
       this.scrapbookQueued = true;
+    } else if (code === 'KeyG' || keyLower === 'g') {
+      this.leafletQueued = true;
+    } else if (code === 'KeyC' || keyLower === 'c') {
+      this.chalkQueued = true;
+    } else if (code === 'KeyQ' || keyLower === 'q') {
+      this.stoneQueued = true;
     }
   };
 

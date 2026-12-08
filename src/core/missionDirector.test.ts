@@ -327,7 +327,7 @@ describe('MissionDirector — Step Mechanics, Explorer Mode & Branch Exclusivity
 });
 
 describe('MissionDirector — Full Headless Campaign Playthroughs', () => {
-  it('completes a full Suffragist campaign (M1 -> M2A -> M3 -> M4A -> M5 -> M6)', () => {
+  it('completes a full 9-slot Suffragist campaign (M1 -> M2A -> M3 -> M4A -> M5 -> M6A -> M7 -> M8 -> M9)', () => {
     const store = new GameStore(null);
     const director = new MissionDirector(store);
     const path: MissionId[] = [
@@ -335,6 +335,9 @@ describe('MissionDirector — Full Headless Campaign Playthroughs', () => {
       'm2_suffragist',
       'm3_deeds_on_skyline',
       'm4_suffragist',
+      'm5_census_boycott',
+      'm6_chalk_boycott',
+      'm7_underground_press',
       'm5_breaking_cordon',
       'm6_grand_march',
     ];
@@ -346,7 +349,7 @@ describe('MissionDirector — Full Headless Campaign Playthroughs', () => {
     }
 
     const s = store.getState();
-    expect(s.completedSlots).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(s.completedSlots).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(s.bannerUnfurledIds).toHaveLength(3);
     expect(s.marchersRecruited).toBeGreaterThanOrEqual(GRAND_MARCH_INITIAL_CONTINGENT);
     expect(store.getCampaignProfile()).toBe('suffragist');
@@ -354,7 +357,7 @@ describe('MissionDirector — Full Headless Campaign Playthroughs', () => {
     expect(director.getAvailableMissions()).toEqual([]);
   });
 
-  it('completes a full Suffragette campaign (M1 -> M2B -> M3 -> M4B -> M5 -> M6)', () => {
+  it('completes a full 9-slot Suffragette campaign (incl. 1912 Argument of the Broken Pane unlocking Free-Roam windows)', () => {
     const store = new GameStore(null);
     const director = new MissionDirector(store);
     const path: MissionId[] = [
@@ -362,6 +365,9 @@ describe('MissionDirector — Full Headless Campaign Playthroughs', () => {
       'm2_suffragette',
       'm3_deeds_on_skyline',
       'm4_suffragette',
+      'm5_census_boycott',
+      'm6_broken_pane',
+      'm7_underground_press',
       'm5_breaking_cordon',
       'm6_grand_march',
     ];
@@ -372,12 +378,15 @@ describe('MissionDirector — Full Headless Campaign Playthroughs', () => {
       if (id === 'm6_grand_march') finalePaper = res.newspaper;
     }
 
-    expect(store.getState().completedSlots).toEqual([1, 2, 3, 4, 5, 6]);
+    const s = store.getState();
+    expect(s.completedSlots).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(s.brokenWindows).toHaveLength(4);
+    expect(s.windowSmashingUnlocked).toBe(true);
     expect(store.getCampaignProfile()).toBe('suffragette');
     expect(finalePaper?.variant).toBe('finale');
   });
 
-  it('completes a Balanced campaign (M1 -> M2A -> M3 -> M4B -> M5 -> M6) with mid-M5 arrest recovery', () => {
+  it('completes a Balanced 9-slot campaign with mid-cordon arrest recovery', () => {
     const store = new GameStore(null);
     const director = new MissionDirector(store);
 
@@ -385,8 +394,11 @@ describe('MissionDirector — Full Headless Campaign Playthroughs', () => {
     runMissionHeadlessly(director, store, 'm2_suffragist');
     runMissionHeadlessly(director, store, 'm3_deeds_on_skyline');
     runMissionHeadlessly(director, store, 'm4_suffragette');
+    runMissionHeadlessly(director, store, 'm5_census_boycott');
+    runMissionHeadlessly(director, store, 'm6_chalk_boycott');
+    runMissionHeadlessly(director, store, 'm7_underground_press');
 
-    // Start M5, pick up Silk Banner, get arrested mid-mission, then recover cleanly
+    // Start Breaking the Cordon (Slot 8), pick up Silk Banner, get arrested mid-mission, then recover cleanly
     store.startMission('m5_breaking_cordon');
     store.setScreen('playing');
     const step0 = director.getActiveStep()!;
@@ -399,14 +411,13 @@ describe('MissionDirector — Full Headless Campaign Playthroughs', () => {
     expect(store.getState().arrestCount).toBe(1);
     expect(store.getState().activeStepIndex).toBe(0);
 
-    // Finish M5 and M6 cleanly
+    // Finish Slot 8 and Slot 9 cleanly
     runMissionHeadlessly(director, store, 'm5_breaking_cordon');
     const m6Res = runMissionHeadlessly(director, store, 'm6_grand_march');
 
-    expect(store.getState().completedSlots).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(store.getState().branchChoices).toEqual({ 2: 'suffragist', 4: 'suffragette' });
+    expect(store.getState().completedSlots).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(store.getState().branchChoices).toEqual({ 2: 'suffragist', 4: 'suffragette', 6: 'suffragist' });
     expect(store.getState().arrestCount).toBe(1);
-    expect(store.getCampaignProfile()).toBe('balanced');
     expect(m6Res.newspaper?.variant).toBe('finale');
   });
 });

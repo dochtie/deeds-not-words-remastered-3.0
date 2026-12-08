@@ -15,6 +15,9 @@ const ALL_SFX: readonly SfxName[] = [
   'mission_complete',
   'postcard_pickup',
   'chant',
+  'glass_shatter',
+  'chalk_scrape',
+  'disguise_swap',
 ];
 
 const ALL_STATIONS: readonly RadioStation[] = [

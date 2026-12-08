@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AlertStars, Vec2 } from '../types/game';
+import type { AlertStars, Vec2, Vec3 } from '../types/game';
 import {
   WORLD_HALF_SIZE,
   isPointInSolidBuilding,
@@ -7,12 +7,19 @@ import {
   type AABB2D,
   type CityLayout,
 } from './cityData';
+import { MINISTRY_WINDOWS } from '../data/missions';
 import type { ProceduralTextureSet } from './textures';
+
+export type AtmosphereMode = 'golden_hour' | 'twilight';
 
 export interface BuiltCity {
   root: THREE.Group;
   barricadeMeshes: Map<string, THREE.Object3D>;
+  kioskPositions: readonly Vec2[];
+  chimneyTops: readonly Vec3[];
   setAlertBarricades(alertStars: AlertStars): void;
+  setAtmosphere(mode: AtmosphereMode, scene?: THREE.Scene): void;
+  syncBrokenWindows(brokenIds: ReadonlySet<string>): void;
   update(dt: number): void;
   dispose(): void;
 }
@@ -125,15 +132,15 @@ function transformedCone(
   return geo;
 }
 
-function createSkyDome(): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.Material } {
-  const geo = new THREE.SphereGeometry(520, 20, 12);
+function paintSkyDomeColors(geo: THREE.BufferGeometry, mode: AtmosphereMode): void {
   const pos = geo.getAttribute('position');
-  const colors = new Float32Array(pos.count * 3);
+  let attr = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+  const colors = attr ? (attr.array as Float32Array) : new Float32Array(pos.count * 3);
 
-  const horizonColor = new THREE.Color('#f4c17a');
-  const midColor = new THREE.Color('#d98d66');
-  const zenithColor = new THREE.Color('#476594');
-  const groundColor = new THREE.Color('#a48a6b');
+  const horizonColor = new THREE.Color(mode === 'twilight' ? '#c86f58' : '#f4c17a');
+  const midColor = new THREE.Color(mode === 'twilight' ? '#43356b' : '#d98d66');
+  const zenithColor = new THREE.Color(mode === 'twilight' ? '#131632' : '#476594');
+  const groundColor = new THREE.Color(mode === 'twilight' ? '#2c253d' : '#a48a6b');
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i += 1) {
@@ -149,7 +156,18 @@ function createSkyDome(): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: TH
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+  if (!attr) {
+    attr = new THREE.BufferAttribute(colors, 3);
+    geo.setAttribute('color', attr);
+  } else {
+    attr.needsUpdate = true;
+  }
+}
+
+function createSkyDome(): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.Material } {
+  const geo = new THREE.SphereGeometry(520, 20, 12);
+  paintSkyDomeColors(geo, 'golden_hour');
 
   const mat = new THREE.MeshBasicMaterial({
     vertexColors: true,
@@ -403,10 +421,51 @@ export function buildEdwardianCity(
   sunLight.position.set(-160, 180, -110);
   root.add(sunLight);
 
-  // --- 2. Ground Base & Raised Sandstone Pavements ---
+  // Drifting Low-Poly Edwardian Sky Clouds (1 InstancedMesh = +1 draw call)
+  const cloudParts = [
+    transformedBox(18, 4.5, 11, 0, 0, 0),
+    transformedBox(12, 5.8, 9, -6, 2.2, 1),
+    transformedBox(11, 4.8, 8.5, 6.5, 1.5, -1),
+  ];
+  const cloudGeo = trackGeo(mergeBufferGeometries(cloudParts));
+  cloudParts.forEach((g) => g.dispose());
+  const cloudMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#fff3df',
+      fog: false,
+    }),
+  );
+  const cloudCount = 16;
+  const cloudInst = new THREE.InstancedMesh(cloudGeo, cloudMat, cloudCount);
+  cloudInst.name = 'edwardian_drifting_clouds';
+  cloudInst.frustumCulled = false;
+  const cloudSpecs: { x: number; y: number; z: number; sx: number; sy: number; sz: number; speed: number }[] = [];
+  const cloudDummy = new THREE.Object3D();
+  for (let i = 0; i < cloudCount; i += 1) {
+    const angle = (i / cloudCount) * Math.PI * 2;
+    const radius = 150 + (i % 4) * 58;
+    const spec = {
+      x: Math.cos(angle) * radius,
+      y: 92 + (i % 5) * 14,
+      z: Math.sin(angle) * radius,
+      sx: 1.0 + (i % 3) * 0.45,
+      sy: 0.85 + (i % 2) * 0.3,
+      sz: 0.95 + ((i + 1) % 3) * 0.35,
+      speed: 2.2 + (i % 4) * 0.75,
+    };
+    cloudSpecs.push(spec);
+    cloudDummy.position.set(spec.x, spec.y, spec.z);
+    cloudDummy.scale.set(spec.sx, spec.sy, spec.sz);
+    cloudDummy.updateMatrix();
+    cloudInst.setMatrixAt(i, cloudDummy.matrix);
+  }
+  cloudInst.instanceMatrix.needsUpdate = true;
+  root.add(cloudInst);
+
+  // --- 2. Ground Base & Textured Edinburgh Flagstone Pavements ---
   const groundGeo = trackGeo(new THREE.PlaneGeometry(WORLD_HALF_SIZE * 2 + 120, WORLD_HALF_SIZE * 2 + 120));
   groundGeo.rotateX(-Math.PI / 2);
-  const groundMat = trackMat(new THREE.MeshLambertMaterial({ color: '#c4b69d' }));
+  const groundMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.pavement, color: '#dfd4be' }));
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
   groundMesh.position.y = 0;
   root.add(groundMesh);
@@ -459,6 +518,43 @@ export function buildEdwardianCity(
   roadParts.forEach((g) => g.dispose());
   const roadMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.cobblestone }));
   root.add(new THREE.Mesh(roadGeo, roadMat));
+
+  // 3b. Raised Granite Curbs & Stone Crosswalks Along Major Boulevards (1 Merged Draw Call!)
+  const curbParts: THREE.BufferGeometry[] = [];
+  const blvdCenters = [-200, 0, 200];
+  const crossSpans: [number, number][] = [
+    [-286, -212],
+    [-188, -12],
+    [12, 188],
+    [212, 286],
+  ];
+  for (const c of blvdCenters) {
+    for (const [a, b] of crossSpans) {
+      const len = b - a;
+      const mid = (a + b) / 2;
+      // X-axis boulevard curbs (north & south granite kerbstones)
+      curbParts.push(transformedBox(len, 0.16, 0.65, mid, 0.08, c - 11.3));
+      curbParts.push(transformedBox(len, 0.16, 0.65, mid, 0.08, c + 11.3));
+      // Z-axis boulevard curbs (west & east granite kerbstones)
+      curbParts.push(transformedBox(0.65, 0.16, len, c - 11.3, 0.08, mid));
+      curbParts.push(transformedBox(0.65, 0.16, len, c + 11.3, 0.08, mid));
+    }
+  }
+  // Stone pedestrian crosswalk bands at the 9 main boulevard intersections
+  for (const ix of blvdCenters) {
+    for (const iz of blvdCenters) {
+      for (const offset of [-13.5, 13.5]) {
+        for (const s of [-6, 0, 6]) {
+          curbParts.push(transformedBox(2.4, 0.05, 2.2, ix + offset, 0.105, iz + s));
+          curbParts.push(transformedBox(2.2, 0.05, 2.4, ix + s, 0.105, iz + offset));
+        }
+      }
+    }
+  }
+  const curbGeo = trackGeo(mergeBufferGeometries(curbParts));
+  curbParts.forEach((g) => g.dispose());
+  const curbMat = trackMat(new THREE.MeshLambertMaterial({ color: '#d8ccb6' }));
+  root.add(new THREE.Mesh(curbGeo, curbMat));
 
   // --- 4. Continuous Tram Rail Ribbon Along layout.tramLoopPoints (1 Draw Call!) ---
   const tramSamples = 180;
@@ -870,13 +966,27 @@ export function buildEdwardianCity(
       }
     }
   }
+  let lampHaloMat: THREE.MeshBasicMaterial | null = null;
+  let lampHalosMesh: THREE.InstancedMesh | null = null;
   if (lampPositions.length > 0) {
     const postGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.24, 5.2, 6));
     const headGeo = trackGeo(new THREE.CylinderGeometry(0.45, 0.28, 0.85, 6));
+    const haloGeo = trackGeo(new THREE.OctahedronGeometry(1.35, 0));
     const ironMat = trackMat(new THREE.MeshLambertMaterial({ color: '#22262e' }));
     const lanternMat = trackMat(new THREE.MeshBasicMaterial({ color: '#ffdf8c' }));
+    lampHaloMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ffcf5e',
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      }),
+    );
     const lampPosts = new THREE.InstancedMesh(postGeo, ironMat, lampPositions.length);
     const lampHeads = new THREE.InstancedMesh(headGeo, lanternMat, lampPositions.length);
+    const lampHalos = new THREE.InstancedMesh(haloGeo, lampHaloMat, lampPositions.length);
+    lampHalos.visible = false; // Lit prominently during twilight vigils; saves transparent overdraw in golden hour
+    lampHalosMesh = lampHalos;
     lampPositions.forEach((p, i) => {
       dummy.position.set(p.x, 2.6, p.z);
       dummy.rotation.set(0, 0, 0);
@@ -887,10 +997,15 @@ export function buildEdwardianCity(
       dummy.position.set(p.x, 5.45, p.z);
       dummy.updateMatrix();
       lampHeads.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(p.x, 5.5, p.z);
+      dummy.updateMatrix();
+      lampHalos.setMatrixAt(i, dummy.matrix);
     });
     lampPosts.instanceMatrix.needsUpdate = true;
     lampHeads.instanceMatrix.needsUpdate = true;
-    root.add(lampPosts, lampHeads);
+    lampHalos.instanceMatrix.needsUpdate = true;
+    root.add(lampPosts, lampHeads, lampHalos);
   }
 
   // 8b. Instanced Edwardian Park Trees (Princes Gardens, Parliament Square, Boulevards)
@@ -1064,7 +1179,10 @@ export function buildEdwardianCity(
     root.add(stopInst);
   }
 
-  // 8g. Living Edwardian Street Vignettes (Market Stalls, Princes Gardens Bandstand, Flowerbeds & News Kiosks — 1 merged draw call!)
+  const kioskPositions: Vec2[] = [];
+  const chimneyTops: Vec3[] = [];
+
+  // 8g. Living Edwardian Street Vignettes (Market Stalls, Princes Gardens Bandstand, Flowerbeds, Kiosks, Chimneys & Awnings — 1 merged draw call!)
   {
     const propParts: { geo: THREE.BufferGeometry; color: number }[] = [];
     const pushPropBox = (
@@ -1176,10 +1294,57 @@ export function buildEdwardianCity(
       { x: 126, z: 185, ry: Math.PI },
     ];
     for (const k of kiosks) {
+      kioskPositions.push({ x: k.x, z: k.z });
       pushPropBox(2.2, 2.5, 1.8, k.x, 1.25, k.z, GREEN, k.ry);
       pushPropBox(2.55, 0.35, 2.15, k.x, 2.65, k.z, CRIMSON, k.ry);
       pushPropBox(1.7, 0.8, 1.92, k.x, 1.6, k.z, CREAM, k.ry);
       pushPropBox(1.5, 0.24, 1.96, k.x, 2.15, k.z, PURPLE, k.ry);
+    }
+
+    // 5. Edwardian Rooftop Chimney Stacks & Terracotta Pots (merged at +0 draw calls!)
+    const CHIMNEY_BRICK = 0x7b4536;
+    const CHIMNEY_POT = 0xa86042;
+    for (let i = 0; i < nonLandmarks.length; i += 1) {
+      const b = nonLandmarks[i];
+      const w = b.maxX - b.minX;
+      const d = b.maxZ - b.minZ;
+      const roofH = Math.min(5.5, Math.max(2.6, Math.min(w, d) * 0.14));
+      const baseY = b.height + roofH * 0.45;
+      const cx = (b.minX + b.maxX) / 2 + (i % 2 === 0 ? -w * 0.18 : w * 0.18);
+      const cz = (b.minZ + b.maxZ) / 2;
+      pushPropBox(2.4, 2.6, 1.5, cx, baseY + 1.1, cz, CHIMNEY_BRICK);
+      pushPropCyl(0.24, 0.3, 0.95, 6, cx - 0.55, baseY + 2.8, cz, CHIMNEY_POT);
+      pushPropCyl(0.24, 0.3, 0.95, 6, cx + 0.55, baseY + 2.8, cz, CHIMNEY_POT);
+      if (i % 2 === 0) {
+        chimneyTops.push({ x: cx - 0.55, y: baseY + 3.45, z: cz });
+      }
+    }
+
+    // 6. Ground-Floor Striped Edwardian Shopfront Awnings (+0 extra draw calls!)
+    const awningAccents = [CRIMSON, GREEN, PURPLE, 0x264b73];
+    for (let i = 0; i < byStyle.shopfront.length; i += 1) {
+      const b = byStyle.shopfront[i];
+      const cx = (b.minX + b.maxX) / 2;
+      const span = Math.min(26, b.maxX - b.minX - 6);
+      const accent = awningAccents[i % awningAccents.length];
+      pushPropBox(span, 0.28, 2.4, cx, 4.35, b.maxZ + 1.2, accent);
+      pushPropBox(span * 0.96, 0.18, 2.46, cx, 4.16, b.maxZ + 1.25, CREAM);
+    }
+
+    // 7. Empty Government / Ministry Shopfront Window Frames & Dark Interior Recesses (+0 draw calls!)
+    const DARK_INTERIOR = 0x16141f;
+    const GOLD_TRIM = 0xd9a83c;
+    for (const mw of MINISTRY_WINDOWS) {
+      const { x, y, z } = mw.panePos;
+      // Dark interior recess behind the breakable glass pane
+      pushPropBox(5.2, 3.2, 0.22, x, y, z, DARK_INTERIOR, mw.rotY);
+      // Heavy gold & oak Ministry cornice frame around the window
+      pushPropBox(5.7, 0.35, 0.55, x, y + 1.72, z, GOLD_TRIM, mw.rotY);
+      pushPropBox(5.7, 0.32, 0.55, x, y - 1.7, z, STONE, mw.rotY);
+      pushPropBox(0.35, 3.55, 0.52, x - 2.7, y, z, GOLD_TRIM, mw.rotY);
+      pushPropBox(0.35, 3.55, 0.52, x + 2.7, y, z, GOLD_TRIM, mw.rotY);
+      // Purple-gold plaque header marking it as an empty Government Ministry Office
+      pushPropBox(3.6, 0.52, 0.42, x, y + 2.18, z, PURPLE, mw.rotY);
     }
 
     // Merge all street vignette geometries with vertex colors into 1 single draw call
@@ -1225,6 +1390,50 @@ export function buildEdwardianCity(
     propMesh.name = 'edwardian_street_vignettes';
     root.add(propMesh);
   }
+
+  // 8h. Breakable Ministry Shopfront Glass Panes (1 InstancedMesh = +1 draw call!)
+  const ministryPaneGeo = trackGeo(new THREE.BoxGeometry(5.05, 3.05, 0.14));
+  const ministryPaneMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+    }),
+  );
+  const ministryWindowsInst = new THREE.InstancedMesh(
+    ministryPaneGeo,
+    ministryPaneMat,
+    MINISTRY_WINDOWS.length,
+  );
+  ministryWindowsInst.name = 'ministry_breakable_windows';
+  ministryWindowsInst.frustumCulled = false;
+  const intactPaneColor = new THREE.Color('#9ce2ff');
+  const brokenPaneColor = new THREE.Color('#2c3342');
+  const syncBrokenWindows = (brokenIds: ReadonlySet<string>): void => {
+    for (let i = 0; i < MINISTRY_WINDOWS.length; i += 1) {
+      const mw = MINISTRY_WINDOWS[i];
+      const isBroken = brokenIds.has(mw.id);
+      const zOffset = mw.panePos.z > mw.interactPos.z ? -0.14 : 0.14;
+      if (isBroken) {
+        // Jagged remnant glass shard in bottom corner revealing dark shattered recess behind
+        dummy.position.set(mw.panePos.x - 1.55, mw.panePos.y - 0.95, mw.panePos.z + zOffset);
+        dummy.rotation.set(0, mw.rotY, -0.32);
+        dummy.scale.set(0.32, 0.34, 1);
+        ministryWindowsInst.setColorAt(i, brokenPaneColor);
+      } else {
+        dummy.position.set(mw.panePos.x, mw.panePos.y, mw.panePos.z + zOffset);
+        dummy.rotation.set(0, mw.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        ministryWindowsInst.setColorAt(i, intactPaneColor);
+      }
+      dummy.updateMatrix();
+      ministryWindowsInst.setMatrixAt(i, dummy.matrix);
+    }
+    ministryWindowsInst.instanceMatrix.needsUpdate = true;
+    if (ministryWindowsInst.instanceColor) {
+      ministryWindowsInst.instanceColor.needsUpdate = true;
+    }
+  };
+  syncBrokenWindows(new Set<string>());
+  root.add(ministryWindowsInst);
 
   // --- 9. District Street Signboards + Landmark Plaques (1 Shared Atlas = 2 Draw Calls!) ---
   const signEntries: { title: string; subtitle: string; accent: string; x: number; y: number; z: number; rotY: number }[] = [
@@ -1383,11 +1592,14 @@ export function buildEdwardianCity(
   root.add(barricadeLegsInst);
 
   let lastBarricadeAlert: AlertStars | -1 = -1;
+  let currentAtmosphere: AtmosphereMode = 'golden_hour';
   let swayTime = 0;
 
   return {
     root,
     barricadeMeshes,
+    kioskPositions,
+    chimneyTops,
     setAlertBarricades(alertStars: AlertStars) {
       if (alertStars === lastBarricadeAlert) return;
       lastBarricadeAlert = alertStars;
@@ -1409,6 +1621,49 @@ export function buildEdwardianCity(
       barricadeBoardsInst.instanceMatrix.needsUpdate = true;
       barricadeLegsInst.instanceMatrix.needsUpdate = true;
     },
+    setAtmosphere(mode: AtmosphereMode, scene?: THREE.Scene) {
+      if (mode === currentAtmosphere) return;
+      currentAtmosphere = mode;
+      paintSkyDomeColors(sky.geo, mode);
+      if (mode === 'twilight') {
+        hemiLight.color.set('#7a84c8');
+        hemiLight.groundColor.set('#2a2335');
+        hemiLight.intensity = 0.72;
+        sunLight.color.set('#e88a68');
+        sunLight.intensity = 0.65;
+        cloudMat.color.set('#5e5582');
+        if (lampHalosMesh) lampHalosMesh.visible = true;
+        if (lampHaloMat) {
+          lampHaloMat.opacity = 0.36;
+          lampHaloMat.color.set('#ffcf5e');
+        }
+        if (scene) {
+          if (scene.background instanceof THREE.Color) {
+            scene.background.set('#22223f');
+          }
+          if (scene.fog instanceof THREE.Fog) {
+            scene.fog.color.set('#2b294a');
+          }
+        }
+      } else {
+        hemiLight.color.set('#ffe7c2');
+        hemiLight.groundColor.set('#5b4e43');
+        hemiLight.intensity = 0.95;
+        sunLight.color.set('#ffd38c');
+        sunLight.intensity = 1.15;
+        cloudMat.color.set('#fff3df');
+        if (lampHalosMesh) lampHalosMesh.visible = false;
+        if (scene) {
+          if (scene.background instanceof THREE.Color) {
+            scene.background.set('#d8b891');
+          }
+          if (scene.fog instanceof THREE.Fog) {
+            scene.fog.color.set('#d8b891');
+          }
+        }
+      }
+    },
+    syncBrokenWindows,
     update(dt: number) {
       const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
       swayTime += safeDt;
@@ -1425,6 +1680,21 @@ export function buildEdwardianCity(
         buntingInst.setMatrixAt(i, buntingDummy.matrix);
       }
       buntingInst.instanceMatrix.needsUpdate = true;
+
+      // Gently drift Edwardian clouds across the sky
+      if (safeDt > 0) {
+        for (let i = 0; i < cloudSpecs.length; i += 1) {
+          const c = cloudSpecs[i];
+          c.x += c.speed * safeDt;
+          if (c.x > 360) c.x = -360;
+          cloudDummy.position.set(c.x, c.y, c.z);
+          cloudDummy.rotation.set(0, 0, 0);
+          cloudDummy.scale.set(c.sx, c.sy, c.sz);
+          cloudDummy.updateMatrix();
+          cloudInst.setMatrixAt(i, cloudDummy.matrix);
+        }
+        cloudInst.instanceMatrix.needsUpdate = true;
+      }
     },
     dispose() {
       for (const g of geometries) g.dispose();

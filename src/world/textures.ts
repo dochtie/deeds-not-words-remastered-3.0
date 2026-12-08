@@ -2,6 +2,8 @@ import * as THREE from 'three';
 
 export interface ProceduralTextureSet {
   cobblestone: THREE.CanvasTexture;
+  pavement: THREE.CanvasTexture;
+  chalkSlogan: THREE.CanvasTexture;
   tramRail: THREE.CanvasTexture;
   sandstone: THREE.CanvasTexture;
   redBrick: THREE.CanvasTexture;
@@ -418,8 +420,88 @@ function createPosterFallbackCanvas(): HTMLCanvasElement {
   return canvas;
 }
 
+function createFlagstonePavementCanvas(): HTMLCanvasElement {
+  const size = 128;
+  const [canvas, ctx] = makeCanvas(size, size);
+  // Warm Edinburgh ashlar flagstone mortar base
+  ctx.fillStyle = '#8b7e6b';
+  ctx.fillRect(0, 0, size, size);
+
+  const rows = 4;
+  const cols = 2;
+  const rowH = size / rows;
+  const colW = size / cols;
+
+  for (let r = 0; r < rows; r += 1) {
+    const offset = (r % 2) * (colW * 0.5);
+    for (let c = -1; c <= cols; c += 1) {
+      const h = hash2d(c + 53, r + 31);
+      const x = c * colW + offset + 1.5;
+      const y = r * rowH + 1.5;
+      const w = colW - 3;
+      const bh = rowH - 3;
+
+      const base = Math.round(176 + h * 26);
+      const warm = Math.round(base * 0.93);
+      const cool = Math.round(base * 0.8);
+      ctx.fillStyle = `rgb(${base}, ${warm}, ${cool})`;
+      ctx.fillRect(x, y, w, bh);
+
+      // Subtle sunlit stone top bevel & weathered edge
+      ctx.fillStyle = `rgba(255, 246, 224, ${0.14 + h * 0.08})`;
+      ctx.fillRect(x + 1, y + 1, w - 2, 1.5);
+      ctx.fillStyle = 'rgba(72, 62, 50, 0.14)';
+      ctx.fillRect(x + 1, y + bh - 1.5, w - 2, 1.5);
+    }
+  }
+
+  // Fine sandstone mineral grain speckles
+  for (let i = 0; i < 90; i += 1) {
+    const x = hash2d(i, 11) * size;
+    const y = hash2d(i, 19) * size;
+    ctx.fillStyle = hash2d(i, 23) > 0.5 ? 'rgba(255,250,235,0.12)' : 'rgba(60,52,44,0.12)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+  return canvas;
+}
+
+function createChalkSloganCanvas(): HTMLCanvasElement {
+  const w = 512;
+  const h = 192;
+  const [canvas, ctx] = makeCanvas(w, h);
+  ctx.clearRect(0, 0, w, h);
+
+  // Soft dusty chalk underline & border frame
+  ctx.strokeStyle = 'rgba(250, 248, 242, 0.85)';
+  ctx.lineWidth = 6;
+  ctx.setLineDash([14, 6]);
+  ctx.strokeRect(18, 18, w - 36, h - 36);
+  ctx.setLineDash([]);
+
+  // Purple & green chalk accent bars
+  ctx.fillStyle = 'rgba(138, 63, 194, 0.78)';
+  ctx.fillRect(34, 30, w - 68, 12);
+  ctx.fillStyle = 'rgba(34, 150, 82, 0.78)';
+  ctx.fillRect(34, h - 42, w - 68, 12);
+
+  // Hand-chalked lettering
+  ctx.fillStyle = 'rgba(255, 253, 246, 0.94)';
+  ctx.font = 'bold 46px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('VOTES FOR WOMEN!', w / 2, 86);
+
+  ctx.fillStyle = 'rgba(244, 212, 126, 0.92)';
+  ctx.font = 'bold 24px Georgia, serif';
+  ctx.fillText('DEEDS NOT WORDS • 1912', w / 2, 132);
+  return canvas;
+}
+
 export function createProceduralTextures(): ProceduralTextureSet {
   const cobblestone = finalizeTexture(createCobblestoneCanvas(), 1, 1, true);
+  const pavement = finalizeTexture(createFlagstonePavementCanvas(), 72, 72, true);
+  pavement.anisotropy = 1;
+  const chalkSlogan = finalizeTexture(createChalkSloganCanvas(), 1, 1, false);
   const tramRail = finalizeTexture(createTramRailCanvas(), 1, 1, true);
   const sandstone = finalizeTexture(createSandstoneCanvas(), 2, 2, true);
   const redBrick = finalizeTexture(createRedBrickCanvas(), 2, 2, true);
@@ -453,6 +535,8 @@ export function createProceduralTextures(): ProceduralTextureSet {
 
   return {
     cobblestone,
+    pavement,
+    chalkSlogan,
     tramRail,
     sandstone,
     redBrick,
@@ -464,6 +548,8 @@ export function createProceduralTextures(): ProceduralTextureSet {
     dispose() {
       disposed = true;
       cobblestone.dispose();
+      pavement.dispose();
+      chalkSlogan.dispose();
       tramRail.dispose();
       sandstone.dispose();
       redBrick.dispose();

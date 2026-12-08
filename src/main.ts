@@ -3,6 +3,7 @@ import * as THREE from 'three';
 
 import type {
   AccessibilitySettings,
+  AlertStars,
   DirectorContext,
   MinimapFrameData,
   MissionDef,
@@ -24,6 +25,7 @@ import {
   getDistrictAt,
 } from './world/cityData';
 import {
+  MINISTRY_WINDOWS,
   MISSIONS,
   getAlternateBranch,
   getMissionById,
@@ -35,6 +37,7 @@ import { MissionDirector } from './core/missionDirector';
 import { createProceduralTextures } from './world/textures';
 import { buildEdwardianCity } from './world/cityBuilder';
 import { createWorldMarkers } from './world/markers';
+import { ParticleSystem } from './world/particles';
 import { StreetEventDirector } from './world/streetEvents';
 
 import { InputManager } from './core/input';
@@ -48,6 +51,7 @@ import { ReadAloudController } from './ui/tts';
 import { MinimapRenderer } from './ui/minimap';
 import { HudController } from './ui/hud';
 import { ModalController } from './ui/modals';
+import { TimingBarOverlay } from './ui/timingBar';
 
 import { installReadOnlyTelemetry } from './core/telemetry';
 
@@ -169,13 +173,16 @@ function bootstrap(): void {
   const textures = createProceduralTextures();
   const city = buildEdwardianCity(CITY_LAYOUT, textures);
   const markers = createWorldMarkers(CITY_LAYOUT);
+  const particles = new ParticleSystem(textures.chalkSlogan);
 
   const player = new PlayerController(CITY_LAYOUT, initialState.customization);
   const vehicles = new VehicleManager(CITY_LAYOUT);
   const npcs = new NpcManager(CITY_LAYOUT);
   const streetEvents = new StreetEventDirector();
 
-  scene.add(city.root, markers.root, player.mesh, vehicles.root, npcs.root);
+  scene.add(city.root, markers.root, particles.root, player.mesh, vehicles.root, npcs.root);
+
+  const timingBar = new TimingBarOverlay(document.getElementById('app') ?? document.body);
 
   // 4. Unified Input (Keyboard + Mouse Orbit + Touch Bridge)
   const input = new InputManager();
@@ -195,6 +202,13 @@ function bootstrap(): void {
   let pendingReportAfterNewspaper = false;
   let pendingTeacherJumpOrigin: MissionId | null = null;
   let grandMarchActive = false;
+
+  // V2.0 interactive protest mechanic cooldowns & timing-bar bridge
+  let leafletVisualCooldown = 0;
+  let leafletRallyCooldown = 0;
+  let chalkCooldown = 0;
+  let disguiseCooldown = 0;
+  let timingBarCompletedThisFrame = false;
 
   // Cached postcard collections (updated only when postcards/save change)
   let collectedPostcardSet = new Set<string>(initialState.collectedPostcards);
@@ -253,6 +267,9 @@ function bootstrap(): void {
     );
     markers.syncPostcards(POSTCARDS, collectedPostcardSet);
     city.setAlertBarricades(st.alertStars);
+    city.syncBrokenWindows(new Set<string>(st.brokenWindows ?? []));
+    const activeMission = director.getActiveMission();
+    city.setAtmosphere(activeMission?.atmosphere ?? 'golden_hour', scene);
   };
 
   const exitVehicleCleanly = (): void => {
@@ -393,6 +410,8 @@ function bootstrap(): void {
           npcs.resetCitizens();
           streetEvents.reset();
           markers.setStreetEvent(null);
+          particles.clearChalk();
+          timingBar.close();
           store.resetSave();
           store.setCustomization(customization);
           store.setAccessibility(keepTitleAccessibility);
@@ -417,6 +436,7 @@ function bootstrap(): void {
 
       onAcceptMission: (id: MissionId) => {
         soundEngine.unlock();
+        timingBar.close();
         const mission = getMissionById(id);
 
         // If the player switched branches inside a Teacher Jump briefing, reposition safely to the chosen branch
@@ -452,6 +472,7 @@ function bootstrap(): void {
 
       onTeacherJumpMission: (id: MissionId) => {
         soundEngine.unlock();
+        timingBar.close();
         const mission = getMissionById(id);
 
         exitVehicleCleanly();
@@ -480,6 +501,8 @@ function bootstrap(): void {
 
       onTeacherResetSave: () => {
         tts.stop();
+        timingBar.close();
+        particles.clearChalk();
         exitVehicleCleanly();
         stopGrandMarchCleanly();
         npcs.resetBobbiesAfterBail();
@@ -603,11 +626,24 @@ function bootstrap(): void {
     if (activeStep) {
       const dist = dist2D(px, pz, activeStep.interactPos.x, activeStep.interactPos.z);
       if (activeStep.kind === 'interact_point' && dist <= activeStep.radius) {
-        const label = '[E] Act — Complete Step';
+        let label = '[E] Act — Complete Step';
+        let badge = '[E]';
+        if (activeStep.windowTargetId) {
+          label = '[Q / E] Toss Paper-Wrapped Stone at Empty Ministry Window';
+          badge = '[Q]';
+        } else if (activeStep.chalkAction) {
+          label = '[C / E] Chalk "VOTES FOR WOMEN!" on Flagstones';
+          badge = '[C]';
+        } else if (activeStep.leafletAction) {
+          label = '[G / E] Shower Fluttering Leaflets Over Princes Parade!';
+          badge = '[G]';
+        } else if (activeStep.requiresTimingBar) {
+          label = `[E] ${activeStep.timingLabel ?? 'Start Action'}`;
+        }
         promptWorldPosScratch.x = activeStep.interactPos.x;
         promptWorldPosScratch.y = 3.1;
         promptWorldPosScratch.z = activeStep.interactPos.z;
-        markers.setPrompt(promptWorldPosScratch, '[E]');
+        markers.setPrompt(promptWorldPosScratch, badge);
         return label;
       }
       if (
@@ -639,6 +675,20 @@ function bootstrap(): void {
             : '[Space] Lead Grand March Chant!';
         markers.setPrompt(null, '');
         return label;
+      }
+    }
+
+    // Priority 1.5: Newspaper Kiosk Disguise when under Constable Alert
+    if (st.alertStars >= 1 && !activeVeh && disguiseCooldown <= 0) {
+      for (let i = 0; i < city.kioskPositions.length; i += 1) {
+        const k = city.kioskPositions[i];
+        if (dist2D(px, pz, k.x, k.z) <= 6.5) {
+          promptWorldPosScratch.x = k.x;
+          promptWorldPosScratch.y = 3.2;
+          promptWorldPosScratch.z = k.z;
+          markers.setPrompt(promptWorldPosScratch, '[E]');
+          return '[E] Swap Hat at Newspaper Kiosk (-1★ Constable Alert)';
+        }
       }
     }
 
@@ -680,6 +730,22 @@ function bootstrap(): void {
       }
     }
 
+    // Priority 2.7: Unlocked Free-Roam Empty Ministry Windows ([Q])
+    if (st.windowSmashingUnlocked && !activeVeh) {
+      const broken = st.brokenWindows ?? [];
+      for (let i = 0; i < MINISTRY_WINDOWS.length; i += 1) {
+        const mw = MINISTRY_WINDOWS[i];
+        if (broken.includes(mw.id)) continue;
+        if (dist2D(px, pz, mw.interactPos.x, mw.interactPos.z) <= 8.5) {
+          promptWorldPosScratch.x = mw.panePos.x;
+          promptWorldPosScratch.y = 4.2;
+          promptWorldPosScratch.z = mw.panePos.z;
+          markers.setPrompt(promptWorldPosScratch, '[Q]');
+          return `[Q] Toss Paper-Wrapped Stone — ${mw.label} (+Press, -Support)`;
+        }
+      }
+    }
+
     // Priority 3: Nearby borrowable vehicle or tram when on foot
     if (!activeVeh) {
       const nearestVeh = vehicles.findNearestInteractable(
@@ -704,7 +770,7 @@ function bootstrap(): void {
             : 'Horn';
       const exitVerb = activeVeh.kind === 'tram' ? 'Alight from' : 'Exit';
       markers.setPrompt(null, '');
-      return `[F] ${exitVerb} ${VEHICLE_LABELS[activeVeh.kind]} • [Space] ${hornLabel}`;
+      return `[F] ${exitVerb} ${VEHICLE_LABELS[activeVeh.kind]} • [G] Toss Leaflets • [Space] ${hornLabel}`;
     }
 
     markers.setPrompt(null, '');
@@ -804,6 +870,31 @@ function bootstrap(): void {
     // === PLAYING STATE ===
     lastRenderedScreen = 'playing';
 
+    if (leafletVisualCooldown > 0) leafletVisualCooldown = Math.max(0, leafletVisualCooldown - dt);
+    if (leafletRallyCooldown > 0) leafletRallyCooldown = Math.max(0, leafletRallyCooldown - dt);
+    if (chalkCooldown > 0) chalkCooldown = Math.max(0, chalkCooldown - dt);
+    if (disguiseCooldown > 0) disguiseCooldown = Math.max(0, disguiseCooldown - dt);
+
+    // Interactive Timing Mini-Bar Overlay (pauses movement cleanly until struck or cancelled)
+    if (timingBar.isOpen()) {
+      timingBar.update(dt);
+      if (snap.pauseJustPressed) {
+        timingBar.cancel();
+      } else if (snap.jumpOrAction || snap.interactJustPressed) {
+        timingBar.triggerStrike();
+      }
+      if (!timingBarCompletedThisFrame) {
+        city.update(dt);
+        particles.update(dt, city.chimneyTops);
+        markers.update(dt);
+        if (renderer && webglOk) {
+          renderer.render(scene, camera);
+          lastDrawCalls = renderer.info.render.calls;
+        }
+        return;
+      }
+    }
+
     // Hotkeys transitioning out of playing
     if (snap.pauseJustPressed) {
       openPauseModal();
@@ -866,8 +957,8 @@ function bootstrap(): void {
       }
     }
 
-    // Update Vehicles & Trams
-    const vehRes = vehicles.update(dt, snap, store.getState().alertStars);
+    // Update Vehicles, Trams & Ambient Cruising Cabs (passing player.position so cabs brake politely!)
+    const vehRes = vehicles.update(dt, snap, store.getState().alertStars, player.position);
     if (vehRes.hornTriggered) {
       soundEngine.playSfx(vehRes.hornTriggered);
     }
@@ -885,7 +976,7 @@ function bootstrap(): void {
       player.update(dt, snap, camera, store.getState().alertStars);
     }
 
-    // Update NPCs (50 Citizens, Bobbies, Inspector MacLeod, Black Marias, M6 Grand March)
+    // Update NPCs (140 Citizens, Bobbies, Inspector MacLeod, Black Marias, Grand March)
     const stateBeforeNpcs = store.getState();
     const npcRes = npcs.update(
       dt,
@@ -911,6 +1002,68 @@ function bootstrap(): void {
       }
     }
 
+    // --- V2.0 Mechanic: Fluttering Leaflet Toss ([G] — on foot, bike, motorcar, or open-top tram!) ---
+    if (snap.leafletJustPressed && leafletVisualCooldown <= 0) {
+      leafletVisualCooldown = 0.65;
+      const launchY =
+        activeVeh?.kind === 'tram' ? 4.35 : activeVeh?.kind === 'bicycle' ? 2.15 : 1.75;
+      particles.spawnLeafletBurst(
+        { x: player.position.x, y: launchY, z: player.position.z },
+        player.heading,
+      );
+      soundEngine.playSfx('leaflet');
+      if (!activeVeh) {
+        player.triggerWave('placard');
+      }
+      if (leafletRallyCooldown <= 0) {
+        leafletRallyCooldown = 4.0;
+        npcs.rallyNearbyCitizens(player.position, 15.0, 2);
+        hud.showToast('Fluttering "Votes for Women" leaflets tossed into the breeze!', 'support');
+      }
+    }
+
+    // --- V2.0 Mechanic: Pavement Chalking ([C] — drop persistent "VOTES FOR WOMEN!" chalk slogan) ---
+    if (snap.chalkJustPressed && !activeVeh && chalkCooldown <= 0) {
+      chalkCooldown = 1.6;
+      particles.addChalkSlogan(player.position, player.heading);
+      particles.spawnCheerSparkles({ x: player.position.x, y: 0.4, z: player.position.z });
+      soundEngine.playSfx('chalk_scrape');
+      npcs.gatherCrowdAround(player.position, 24, 4);
+      player.triggerWave('placard');
+      hud.showToast('Chalked "VOTES FOR WOMEN!" on the Edinburgh flagstones!', 'support');
+    }
+
+    // --- V2.0 Mechanic: Newspaper Kiosk Disguise ([E] while alertStars >= 1) ---
+    let disguiseUsedThisFrame = false;
+    if (
+      snap.interactJustPressed &&
+      !activeVeh &&
+      store.getState().alertStars >= 1 &&
+      disguiseCooldown <= 0
+    ) {
+      for (let i = 0; i < city.kioskPositions.length; i += 1) {
+        const k = city.kioskPositions[i];
+        if (dist2D(player.position.x, player.position.z, k.x, k.z) <= 6.5) {
+          disguiseUsedThisFrame = true;
+          disguiseCooldown = 15.0;
+          const prevStars = store.getState().alertStars;
+          const nextStars = Math.max(0, prevStars - 1) as AlertStars;
+          store.setAlertStars(nextStars);
+          city.setAlertBarricades(nextStars);
+          npcs.resetBobbiesAfterBail();
+          particles.spawnCheerSparkles({ x: k.x, y: 2.2, z: k.z });
+          soundEngine.playSfx('disguise_swap');
+          hud.showToast(
+            nextStars === 0
+              ? 'Hat swapped at Newspaper Kiosk — Constable Alert cleared!'
+              : `Hat swapped at Newspaper Kiosk! Alert lowered to ${nextStars}★!`,
+            'support',
+          );
+          break;
+        }
+      }
+    }
+
     // Check 12 Hidden History Postcards (auto-pickup within 3.2m or [E] within 4.6m)
     let postcardCollected = false;
     for (let i = 0; i < uncollectedPostcards.length; i += 1) {
@@ -923,6 +1076,7 @@ function bootstrap(): void {
         if (store.collectPostcard(card.id)) {
           postcardCollected = true;
           soundEngine.playSfx('postcard_pickup');
+          particles.spawnCheerSparkles({ x: card.position.x, y: 1.4, z: card.position.z });
           const count = store.getState().collectedPostcards.length;
           hud.showToast(
             `History Postcard #${card.number}: ${card.title} (${count}/12)`,
@@ -941,6 +1095,7 @@ function bootstrap(): void {
     if (
       store.getState().activeMissionId === null &&
       snap.interactJustPressed &&
+      !disguiseUsedThisFrame &&
       availableMissions.length > 0
     ) {
       let nearestMission: MissionDef | null = null;
@@ -961,10 +1116,51 @@ function bootstrap(): void {
     }
 
     // Update MissionDirector (Safe Houses, Heat Decay, Active Mission Steps, Rewards)
+    let missionConsumedWindowAction = false;
     if (!openedBriefingThisFrame && store.getState().screen === 'playing') {
+      const stepBeforeUpdate = director.getActiveStep();
+      let effectiveInteract = snap.interactJustPressed && !disguiseUsedThisFrame;
+
+      if (stepBeforeUpdate && stepBeforeUpdate.kind === 'interact_point') {
+        const stepDist = dist2D(
+          player.position.x,
+          player.position.z,
+          stepBeforeUpdate.interactPos.x,
+          stepBeforeUpdate.interactPos.z,
+        );
+        const inRange = stepDist <= stepBeforeUpdate.radius;
+
+        if (inRange && stepBeforeUpdate.windowTargetId && (snap.stoneJustPressed || effectiveInteract)) {
+          effectiveInteract = true;
+          missionConsumedWindowAction = true;
+        } else if (inRange && stepBeforeUpdate.chalkAction && (snap.chalkJustPressed || effectiveInteract)) {
+          effectiveInteract = true;
+        } else if (inRange && stepBeforeUpdate.leafletAction && (snap.leafletJustPressed || effectiveInteract)) {
+          effectiveInteract = true;
+        }
+
+        // Open interactive Brass Timing Mini-Bar before completing iconic hands-on steps
+        if (inRange && stepBeforeUpdate.requiresTimingBar) {
+          if (timingBarCompletedThisFrame) {
+            effectiveInteract = true;
+            timingBarCompletedThisFrame = false;
+          } else if (effectiveInteract) {
+            effectiveInteract = false;
+            timingBar.open(stepBeforeUpdate.timingLabel ?? 'Steady Hands!', () => {
+              timingBarCompletedThisFrame = true;
+              particles.spawnCheerSparkles({
+                x: player.position.x,
+                y: 2.2,
+                z: player.position.z,
+              });
+            });
+          }
+        }
+      }
+
       directorCtxScratch.playerPos = player.position;
       directorCtxScratch.activeVehicleKind = store.getState().activeVehicleKind;
-      directorCtxScratch.interactPressed = snap.interactJustPressed;
+      directorCtxScratch.interactPressed = effectiveInteract;
       directorCtxScratch.chantPressed = snap.jumpOrAction;
       directorCtxScratch.nearbyCitizenCount = npcRes.nearbyUnralliedCitizens;
       directorCtxScratch.bobbyHasLOS = npcRes.bobbyHasLOS;
@@ -985,15 +1181,26 @@ function bootstrap(): void {
             const convertMax = activeMission?.id === 'm6_grand_march' ? 5 : 1;
             npcs.rallyNearbyCitizens(player.position, 13.0, convertMax);
             player.triggerWave('placard');
+            if (stepBeforeUpdate?.chalkAction) {
+              particles.addChalkSlogan(stepBeforeUpdate.interactPos, player.heading);
+              particles.spawnCheerSparkles({ x: player.position.x, y: 0.6, z: player.position.z });
+            } else if (stepBeforeUpdate?.leafletAction) {
+              particles.spawnLeafletBurst(
+                { x: player.position.x, y: 4.35, z: player.position.z },
+                player.heading,
+              );
+            }
             if (ev.toast) hud.showToast(ev.toast, 'support');
             break;
           }
           case 'chant_pulse': {
             player.triggerWave('megaphone');
+            particles.spawnCheerSparkles({ x: player.position.x, y: 2.2, z: player.position.z });
             break;
           }
           case 'banner_unfurled': {
             player.triggerWave('placard');
+            particles.spawnCheerSparkles({ x: player.position.x, y: 2.5, z: player.position.z });
             markersDirty = true;
             if (ev.toast) hud.showToast(ev.toast, 'press');
             break;
@@ -1010,6 +1217,13 @@ function bootstrap(): void {
             break;
           }
           case 'step_complete': {
+            if (stepBeforeUpdate?.windowTargetId) {
+              const targetWin = MINISTRY_WINDOWS.find((w) => w.id === stepBeforeUpdate.windowTargetId);
+              if (targetWin) {
+                particles.spawnGlassShatter(targetWin.panePos);
+              }
+              city.syncBrokenWindows(new Set<string>(store.getState().brokenWindows ?? []));
+            }
             if (ev.missionId === 'm6_grand_march') {
               ensureGrandMarchStarted();
             }
@@ -1045,6 +1259,41 @@ function bootstrap(): void {
       }
     }
 
+    // --- V2.0 Mechanic: Post-1912 Unlocked Free-Roam Empty Ministry Window-Smashing ([Q]) ---
+    if (
+      !openedBriefingThisFrame &&
+      !missionConsumedWindowAction &&
+      snap.stoneJustPressed &&
+      !activeVeh &&
+      store.getState().screen === 'playing' &&
+      store.getState().windowSmashingUnlocked
+    ) {
+      const broken = store.getState().brokenWindows ?? [];
+      for (let i = 0; i < MINISTRY_WINDOWS.length; i += 1) {
+        const mw = MINISTRY_WINDOWS[i];
+        if (broken.includes(mw.id)) continue;
+        if (dist2D(player.position.x, player.position.z, mw.interactPos.x, mw.interactPos.z) <= 8.5) {
+          if (store.recordBrokenWindow(mw.id)) {
+            particles.spawnGlassShatter(mw.panePos);
+            soundEngine.playSfx('glass_shatter');
+            player.triggerWave('placard');
+            store.adjustMeters(-2, 4);
+            city.syncBrokenWindows(new Set<string>(store.getState().brokenWindows ?? []));
+            if (!store.getState().accessibility.noArrestMode && store.getState().alertStars < 2) {
+              store.setAlertStars(2);
+              city.setAlertBarricades(2);
+              soundEngine.playSfx('whistle');
+            }
+            hud.showToast(
+              `Shattered ${mw.label} with a paper-wrapped stone! (+4% Press, -2% Support)`,
+              'press',
+            );
+          }
+          break;
+        }
+      }
+    }
+
     // Non-Violent Arrest & Spinning Bail Newspaper Flow
     const stateAfterDirector = store.getState();
     if (
@@ -1055,6 +1304,7 @@ function bootstrap(): void {
       stateAfterDirector.alertStars > 0
     ) {
       exitVehicleCleanly();
+      timingBar.close();
       player.teleport(CITY_LAYOUT.bailHouseRespawn, 0);
       player.setVisible(true);
       npcs.resetBobbiesAfterBail();
@@ -1098,6 +1348,7 @@ function bootstrap(): void {
             markers.setStreetEvent(null);
             store.adjustMeters(done.supportDelta, done.pressDelta);
             npcs.rallyNearbyCitizens(done.pos, 18.0, 6);
+            particles.spawnCheerSparkles({ x: done.pos.x, y: 1.6, z: done.pos.z });
             player.triggerWave(done.action === 'chant' ? 'megaphone' : 'placard');
             soundEngine.playSfx(done.action === 'chant' ? 'megaphone' : 'crowd_cheer');
             if (
@@ -1116,13 +1367,14 @@ function bootstrap(): void {
       }
     }
 
-    // Update 3D City Bunting, Barricades & Markers
+    // Update 3D City Bunting, Clouds, Particles, Barricades & Markers
     const latestState = store.getState();
     const activeStep = director.getActiveStep();
     const currentAvailable = director.getAvailableMissions();
 
     city.setAlertBarricades(latestState.alertStars);
     city.update(dt);
+    particles.update(dt, city.chimneyTops);
 
     const promptText =
       latestState.screen === 'playing'
