@@ -48,7 +48,18 @@ import { PlayerController } from './world/entities/player';
 import { VehicleManager } from './world/entities/vehicles';
 import { NpcManager } from './world/entities/npcs';
 
-import { SoundEngine } from './audio/soundEngine';
+import { SoundEngine, type EnvironmentSnapshot } from './audio/soundEngine';
+import { QualityManager } from './core/quality';
+import { setOutlinesEnabled, syncOutlineVisibility } from './world/outline';
+import { getStepChallenge } from './data/stepChallenges';
+import {
+  MISSION_QUIZZES,
+  POSTCARD_DID_YOU_KNOW,
+  REAL_OR_GAME,
+  type BranchSlot,
+} from './data/learning';
+import { UNLOCKS, findNewUnlocks } from './data/unlocks';
+import { StepChallengeOverlay } from './ui/stepChallenge';
 
 import { ReadAloudController } from './ui/tts';
 import { MinimapRenderer } from './ui/minimap';
@@ -92,6 +103,25 @@ const OUTDOOR_INDOOR_DOORS: readonly {
 ];
 
 const MR_WILLIAMS_NEWSSTAND_POS: Vec2 = { x: -186, z: -185 };
+
+// v2.2 Passer-by speech bubbles when citizens are won over
+const RALLY_PHRASES: readonly string[] = [
+  'Votes for Women!',
+  "I'll sign!",
+  'Hear, hear!',
+  'Count me in!',
+  'Quite right!',
+  "I'll join you!",
+  'Well said!',
+  'A gude cause!',
+];
+const MAX_SPEECH_BUBBLES = 5;
+
+type PostMissionItem =
+  | { kind: 'quiz'; missionId: MissionId }
+  | { kind: 'reason'; slot: BranchSlot; path: 'suffragist' | 'suffragette' }
+  | { kind: 'unlocks' }
+  | { kind: 'report' };
 
 const RECKLESS_DRIVING_REMINDERS: readonly string[] = [
   'Emergency brake! Citizen leapt clear! Suffragettes NEVER harmed people — reckless driving costs -3% Public Support!',
@@ -230,6 +260,22 @@ function bootstrap(): void {
   );
 
   const timingBar = new TimingBarOverlay(document.getElementById('app') ?? document.body);
+  const stepChallenge = new StepChallengeOverlay(document.getElementById('app') ?? document.body, {
+    onSfx: (name) => soundEngine.playSfx(name),
+  });
+
+  const toggleFullscreen = (): void => {
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.();
+      } else {
+        const req = document.documentElement.requestFullscreen?.();
+        if (req) req.catch(() => undefined);
+      }
+    } catch {
+      // Fullscreen not available (e.g. inside an iframe)
+    }
+  };
 
   // 4. Unified Input (Keyboard + Mouse Orbit + Touch Bridge)
   const input = new InputManager();
@@ -257,6 +303,13 @@ function bootstrap(): void {
   let disguiseCooldown = 0;
   let timingBarCompletedThisFrame = false;
 
+  // v2.2 Step challenges, post-mission learning queue & speech bubbles
+  let stepChallengeCompletedFor: string | null = null;
+  let postMissionQueue: PostMissionItem[] = [];
+  let shadersPrecompiled = false;
+  let hoorayCooldown = 0;
+  const bootTime = performance.now();
+
   // V2.1 Indoor 3D Mission Rooms, Mr Williams Easter Egg & Respectful Traffic Safety state
   let outdoorReturnPos: Vec2 = { x: CITY_LAYOUT.playerStart.x, z: CITY_LAYOUT.playerStart.z };
   let outdoorReturnHeading = 0;
@@ -266,6 +319,173 @@ function bootstrap(): void {
   let fenderBumpCooldown = 0;
   let pedestrianSafetyCooldown = 0;
   let recklessDrivingCount = 0;
+
+  // v2.2 Chromebook graphics quality (adaptive resolution + outline toggle)
+  const readCanvasSize = (): { w: number; h: number } => ({
+    w: Math.max(1, canvasWrap.clientWidth || window.innerWidth || 1280),
+    h: Math.max(1, canvasWrap.clientHeight || window.innerHeight || 720),
+  });
+  const quality = new QualityManager(
+    initialState.accessibility.graphicsQuality ?? 'auto',
+    window.devicePixelRatio || 1,
+    (q) => {
+      setOutlinesEnabled(q.outlines);
+      if (renderer) {
+        const { w, h } = readCanvasSize();
+        renderer.setPixelRatio(q.pixelRatio);
+        renderer.setSize(w, h, false);
+      }
+      needsStaticRender = true;
+    },
+  );
+
+  /** Single render entry point: keeps the sky dome on the camera & outlines in sync. */
+  const renderFrame = (): void => {
+    if (!renderer || !webglOk) return;
+    city.followCamera(camera.position);
+    syncOutlineVisibility();
+    renderer.render(scene, camera);
+    lastDrawCalls = renderer.info.render.calls;
+  };
+
+  /**
+   * Compile every outdoor shader while the title screen is showing, so the first seconds of
+   * play do not stutter on Chromebooks. Hidden objects are shown just for the compile step.
+   */
+  const precompileShaders = (): void => {
+    if (shadersPrecompiled || !renderer || !webglOk) return;
+    shadersPrecompiled = true;
+    const shown: THREE.Object3D[] = [];
+    const reveal = (root: THREE.Object3D): void => {
+      root.traverse((o) => {
+        if (!o.visible) {
+          o.visible = true;
+          shown.push(o);
+        }
+      });
+    };
+    reveal(city.root);
+    reveal(markers.root);
+    reveal(particles.root);
+    reveal(vehicles.root);
+    reveal(npcs.root);
+    reveal(player.mesh);
+    const interiorsWasVisible = interiors.root.visible;
+    interiors.root.visible = false;
+    try {
+      const r = renderer as THREE.WebGLRenderer & {
+        compileAsync?: (s: THREE.Object3D, c: THREE.Camera) => Promise<unknown>;
+      };
+      if (typeof r.compileAsync === 'function') {
+        r.compileAsync(scene, camera).catch(() => undefined);
+      } else {
+        r.compile(scene, camera);
+      }
+    } catch {
+      // Precompiling is only an optimisation
+    }
+    for (let i = 0; i < shown.length; i += 1) shown[i].visible = false;
+    interiors.root.visible = interiorsWasVisible;
+    syncOutlineVisibility();
+  };
+
+  // v2.2 Optional cinema vignette (pure CSS, no GPU cost)
+  const appRoot = document.getElementById('app') ?? document.body;
+  const vignetteEl = document.createElement('div');
+  vignetteEl.className = 'dnw-vignette';
+  vignetteEl.setAttribute('aria-hidden', 'true');
+  canvasWrap.insertAdjacentElement('afterend', vignetteEl);
+  const syncVignette = (on: boolean): void => {
+    document.body.classList.toggle('no-vignette', !on);
+  };
+  syncVignette(initialState.accessibility.vignette ?? true);
+
+  // v2.2 Speech bubbles above passers-by who join the cause
+  const bubbleLayer = document.createElement('div');
+  bubbleLayer.className = 'dnw-bubble-layer';
+  bubbleLayer.setAttribute('aria-hidden', 'true');
+  canvasWrap.insertAdjacentElement('afterend', bubbleLayer);
+  const speechBubbles: { el: HTMLDivElement; citizen: number; life: number }[] = [];
+  for (let i = 0; i < MAX_SPEECH_BUBBLES; i += 1) {
+    const el = document.createElement('div');
+    el.className = 'dnw-speech-bubble';
+    el.hidden = true;
+    bubbleLayer.appendChild(el);
+    speechBubbles.push({ el, citizen: -1, life: 0 });
+  }
+  const rallyScratch: number[] = [];
+  const bubbleXs = new Float32Array(MAX_SPEECH_BUBBLES);
+  const bubbleYs = new Float32Array(MAX_SPEECH_BUBBLES);
+  const headScratch = { x: 0, y: 0, z: 0 };
+  const projectScratch = new THREE.Vector3();
+  let phraseCursor = 0;
+
+  const hideSpeechBubbles = (): void => {
+    for (let i = 0; i < speechBubbles.length; i += 1) {
+      speechBubbles[i].life = 0;
+      speechBubbles[i].el.hidden = true;
+    }
+  };
+
+  const updateSpeechBubbles = (dt: number): void => {
+    npcs.consumeRecentRallies(rallyScratch);
+    if (rallyScratch.length > 0) {
+      if (hoorayCooldown <= 0) {
+        soundEngine.playSfx('citizen_hooray');
+        hoorayCooldown = 0.9;
+      }
+      for (let r = 0; r < rallyScratch.length; r += 1) {
+        let slot = speechBubbles.find((b) => b.life <= 0);
+        if (!slot) break;
+        slot.citizen = rallyScratch[r];
+        slot.life = 2.4;
+        slot.el.textContent = RALLY_PHRASES[phraseCursor % RALLY_PHRASES.length];
+        phraseCursor += 1;
+        slot.el.hidden = false;
+        slot = undefined;
+      }
+    }
+    const { w, h } = readCanvasSize();
+    let placed = 0;
+    for (let i = 0; i < speechBubbles.length; i += 1) {
+      const b = speechBubbles[i];
+      if (b.life <= 0) continue;
+      b.life -= dt;
+      if (b.life <= 0 || !npcs.getCitizenHeadPos(b.citizen, headScratch)) {
+        b.life = 0;
+        b.el.hidden = true;
+        continue;
+      }
+      projectScratch.set(headScratch.x, headScratch.y + 0.35, headScratch.z).project(camera);
+      if (projectScratch.z > 1 || projectScratch.z < -1) {
+        b.el.style.opacity = '0';
+        continue;
+      }
+      const sx = (projectScratch.x * 0.5 + 0.5) * w;
+      let sy = (-projectScratch.y * 0.5 + 0.5) * h;
+      // Nudge bubbles upwards so two neighbours' words never overlap
+      for (let k = 0; k < placed; k += 1) {
+        if (Math.abs(bubbleXs[k] - sx) < 110 && Math.abs(bubbleYs[k] - sy) < 30) sy = bubbleYs[k] - 32;
+      }
+      bubbleXs[placed] = sx;
+      bubbleYs[placed] = sy;
+      placed += 1;
+      b.el.style.opacity = b.life < 0.4 ? String(b.life / 0.4) : '1';
+      b.el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -100%)`;
+    }
+  };
+
+  // v2.2 Environmental soundscape snapshot (re-used every frame)
+  const envSnapshot: EnvironmentSnapshot = {
+    district: null,
+    indoor: null,
+    twilight: false,
+    crowd: 0,
+    vehicle: null,
+    vehicleSpeed: 0,
+    active: false,
+  };
+  let lastCrowdEstimate = 0;
 
   // Cached postcard collections (updated only when postcards/save change)
   let collectedPostcardSet = new Set<string>(initialState.collectedPostcards);
@@ -325,6 +545,7 @@ function bootstrap(): void {
     markers.syncPostcards(POSTCARDS, collectedPostcardSet);
     city.setAlertBarricades(st.alertStars);
     city.syncBrokenWindows(new Set<string>(st.brokenWindows ?? []));
+    city.setCelebrationLevel(st.completedSlots.length);
     if (interiors.getActiveId() === null) {
       const activeMission = director.getActiveMission();
       city.setAtmosphere(activeMission?.atmosphere ?? 'golden_hour', scene);
@@ -361,7 +582,8 @@ function bootstrap(): void {
 
     player.setVisible(true);
     player.teleport(cfg.spawnPos, cfg.spawnHeading);
-    soundEngine.playSfx('disguise_swap');
+    hideSpeechBubbles();
+    soundEngine.playSfx('door_open');
     hud.showToast(cfg.subtitle, 'info');
   };
 
@@ -376,9 +598,10 @@ function bootstrap(): void {
     markers.root.visible = true;
     particles.root.visible = true;
 
-    scene.fog = new THREE.Fog(0xe8d5b5, 110, 290);
+    scene.fog = new THREE.Fog(city.getFogColor().getHex(), 110, 290);
     const activeMission = director.getActiveMission();
     city.setAtmosphere(activeMission?.atmosphere ?? 'golden_hour', scene);
+    soundEngine.playSfx('door_open');
 
     player.teleport(outdoorReturnPos, outdoorReturnHeading);
     player.setVisible(true);
@@ -432,6 +655,8 @@ function bootstrap(): void {
   const applyAccessibilitySync = (): void => {
     const acc = store.getState().accessibility;
     document.body.classList.toggle('dyslexia-mode', acc.dyslexiaMode);
+    quality.setMode(acc.graphicsQuality ?? 'auto');
+    syncVignette(acc.vignette ?? true);
     soundEngine.setMuted(acc.muted);
     if (acc.muted) {
       tts.stop();
@@ -483,12 +708,105 @@ function bootstrap(): void {
     modals.showPauseMenu(st, MISSIONS);
   };
 
+  const openCertificateModal = (): void => {
+    const st = store.getState();
+    store.setScreen('certificate');
+    modals.showCertificate(st, store.getCampaignProfile(), () => openReportCardModal());
+  };
+
+  const showMissionStamp = (mission: MissionDef): void => {
+    const stamp = document.createElement('div');
+    stamp.className = `dnw-mission-stamp dnw-mission-stamp--${resolveMissionBeaconColor(mission)}`;
+    stamp.setAttribute('aria-hidden', 'true');
+    const big = document.createElement('div');
+    big.className = 'dnw-mission-stamp-big';
+    big.textContent = 'MISSION COMPLETE';
+    const small = document.createElement('div');
+    small.className = 'dnw-mission-stamp-small';
+    small.textContent = mission.title;
+    stamp.append(big, small);
+    appRoot.appendChild(stamp);
+    soundEngine.playSfx('stamp');
+    window.setTimeout(() => stamp.remove(), 2600);
+  };
+
+  /** Builds the learning screens that follow a finished mission (shown after the newspaper). */
+  const queuePostMission = (missionId: MissionId, showReport: boolean): void => {
+    const mission = getMissionById(missionId);
+    const queue: PostMissionItem[] = [];
+    if (MISSION_QUIZZES[missionId]) queue.push({ kind: 'quiz', missionId });
+    const slot = mission.slot;
+    if (
+      (slot === 2 || slot === 4 || slot === 6) &&
+      (mission.path === 'suffragist' || mission.path === 'suffragette') &&
+      !store.getState().choiceReasons?.[slot]
+    ) {
+      queue.push({ kind: 'reason', slot, path: mission.path });
+    }
+    queue.push({ kind: 'unlocks' });
+    if (showReport) queue.push({ kind: 'report' });
+    postMissionQueue = queue;
+  };
+
+  /** Opens the next queued learning screen. Returns false when the queue is empty. */
+  const advancePostMissionQueue = (): boolean => {
+    while (postMissionQueue.length > 0) {
+      const item = postMissionQueue.shift()!;
+      if (item.kind === 'quiz') {
+        const quiz = MISSION_QUIZZES[item.missionId];
+        const mission = getMissionById(item.missionId);
+        const answered = typeof store.getState().quizAnswers?.[item.missionId] === 'boolean';
+        store.setScreen('quiz');
+        modals.showQuiz(mission, quiz, REAL_OR_GAME[item.missionId], answered, (correct) => {
+          store.recordQuizAnswer(item.missionId, correct);
+        });
+        return true;
+      }
+      if (item.kind === 'reason') {
+        store.setScreen('reason');
+        modals.showReasonPrompt(item.slot, item.path, (reason) => {
+          store.setChoiceReason(item.slot, reason);
+        });
+        return true;
+      }
+      if (item.kind === 'unlocks') {
+        const fresh = findNewUnlocks(store.getState());
+        if (fresh.length === 0) continue;
+        const unlock = fresh[0];
+        store.markUnlockSeen(unlock.id);
+        // Re-check after this one in case several unlocked together
+        postMissionQueue.unshift({ kind: 'unlocks' });
+        store.setScreen('quiz');
+        soundEngine.playSfx('unlock_fanfare');
+        modals.showUnlock(unlock, () => {
+          const cur = store.getState().customization;
+          const next =
+            unlock.kind === 'outfit'
+              ? { ...cur, outfitStyle: unlock.value as PlayerCustomization['outfitStyle'] }
+              : { ...cur, sashColor: unlock.value as PlayerCustomization['sashColor'] };
+          store.setCustomization(next);
+          player.applyCustomization(store.getState().customization);
+          hud.showToast(`Now wearing: ${unlock.label}`, 'support');
+        });
+        return true;
+      }
+      if (item.kind === 'report') {
+        openReportCardModal();
+        return true;
+      }
+    }
+    return false;
+  };
+
   const closeModalToPlaying = (): void => {
     tts.stop();
     const currentScreen = store.getState().screen;
     if (currentScreen === 'newspaper' && pendingReportAfterNewspaper) {
       pendingReportAfterNewspaper = false;
       openReportCardModal();
+      return;
+    }
+    if (currentScreen !== 'pause' && currentScreen !== 'briefing' && advancePostMissionQueue()) {
       return;
     }
     pendingTeacherJumpOrigin = null;
@@ -548,6 +866,9 @@ function bootstrap(): void {
           particles.clearChalk();
           timingBar.close();
           williamsArticleClaimed = false;
+          postMissionQueue = [];
+          stepChallenge.close();
+          hideSpeechBubbles();
           store.resetSave();
           store.setCustomization(customization);
           store.setAccessibility(keepTitleAccessibility);
@@ -616,6 +937,8 @@ function bootstrap(): void {
         exitVehicleCleanly();
         stopGrandMarchCleanly();
         npcs.resetBobbiesAfterBail();
+        postMissionQueue = [];
+        stepChallenge.close();
         store.startMission(id);
 
         const landing = computeMissionLandingPos(mission);
@@ -649,6 +972,9 @@ function bootstrap(): void {
         streetEvents.reset();
         markers.setStreetEvent(null);
         williamsArticleClaimed = false;
+        postMissionQueue = [];
+        stepChallenge.close();
+        hideSpeechBubbles();
         store.resetSave();
 
         const fresh = store.getState();
@@ -681,6 +1007,23 @@ function bootstrap(): void {
       onStopReadAloud: () => {
         tts.stop();
       },
+
+      onPlaySfx: (name: SfxName) => {
+        soundEngine.unlock();
+        soundEngine.playSfx(name);
+      },
+
+      onSetPupilName: (name: string) => {
+        store.setPupilName(name);
+      },
+
+      onOpenCertificate: () => {
+        openCertificateModal();
+      },
+
+      onToggleFullscreen: () => {
+        toggleFullscreen();
+      },
     },
     tts.isSupported(),
   );
@@ -688,6 +1031,7 @@ function bootstrap(): void {
   // Sync body dyslexia class and audio mute on every store update
   store.subscribe((nextState) => {
     document.body.classList.toggle('dyslexia-mode', nextState.accessibility.dyslexiaMode);
+    syncVignette(nextState.accessibility.vignette ?? true);
     soundEngine.setMuted(nextState.accessibility.muted);
     if (nextState.accessibility.muted) {
       tts.stop();
@@ -711,13 +1055,25 @@ function bootstrap(): void {
   window.addEventListener('pointerdown', handleFirstGestureUnlock, { passive: true });
   window.addEventListener('keydown', handleFirstGestureUnlock, { passive: true });
 
+  // v2.2 Soft click on every menu button
+  document.addEventListener(
+    'click',
+    (e) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest?.('button');
+      if (btn && !btn.disabled && !btn.closest('.dnw-quiz-options, .dnw-hud')) {
+        soundEngine.playSfx('ui_click');
+      }
+    },
+    true,
+  );
+
   const handleResize = (): void => {
-    const w = Math.max(1, canvasWrap.clientWidth || window.innerWidth || 1280);
-    const h = Math.max(1, canvasWrap.clientHeight || window.innerHeight || 720);
+    const { w, h } = readCanvasSize();
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     if (renderer) {
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      renderer.setPixelRatio(quality.getState().pixelRatio);
       renderer.setSize(w, h, false);
     }
     needsStaticRender = true;
@@ -971,6 +1327,28 @@ function bootstrap(): void {
       return;
     }
 
+    // v2.2 Environmental soundscape (wind, crowds, birds, bells, engines, room tone)
+    {
+      const st = store.getState();
+      const indoorId = interiors.getActiveId();
+      const veh = vehicles.getActiveVehicle();
+      envSnapshot.active = st.screen === 'playing' && !stepChallenge.isOpen();
+      envSnapshot.indoor = indoorId;
+      envSnapshot.district = indoorId ? null : st.currentDistrict;
+      envSnapshot.twilight = director.getActiveMission()?.atmosphere === 'twilight';
+      envSnapshot.crowd = lastCrowdEstimate;
+      envSnapshot.vehicle = indoorId ? null : (veh?.kind ?? null);
+      if (veh) {
+        const top =
+          veh.kind === 'bicycle' ? 9 : veh.kind === 'tram' ? 11 : veh.kind === 'delivery_van' ? 16 : 20;
+        envSnapshot.vehicleSpeed = Math.min(1, Math.abs(veh.speed) / top);
+      } else {
+        envSnapshot.vehicleSpeed = 0;
+      }
+      soundEngine.updateEnvironment(dt, envSnapshot);
+    }
+    if (hoorayCooldown > 0) hoorayCooldown = Math.max(0, hoorayCooldown - dt);
+
     const screenBefore = store.getState().screen;
 
     // Global Mute hotkey (M) works on every screen
@@ -988,7 +1366,8 @@ function bootstrap(): void {
         if (
           screenBefore === 'pause' ||
           screenBefore === 'scrapbook' ||
-          screenBefore === 'briefing'
+          screenBefore === 'briefing' ||
+          screenBefore === 'postcard'
         ) {
           closeModalToPlaying();
         }
@@ -1015,23 +1394,21 @@ function bootstrap(): void {
           city.update(dt);
           markers.update(dt);
           hud.update(store.getState(), director.getActiveStep(), null, 0);
-          if (renderer && webglOk) {
-            renderer.render(scene, camera);
-            lastDrawCalls = renderer.info.render.calls;
-          }
+          renderFrame();
           lastTitleRenderTime = now;
           needsStaticRender = false;
+          if (!shadersPrecompiled && now - bootTime > 600) {
+            precompileShaders();
+          }
         }
         return;
       }
 
       // Static modals (pause, briefing, newspaper, scrapbook, report): render once on transition/resize only
+      if (screenChanged) hideSpeechBubbles();
       if (needsStaticRender || screenChanged) {
         hud.update(store.getState(), director.getActiveStep(), null, 0);
-        if (renderer && webglOk) {
-          renderer.render(scene, camera);
-          lastDrawCalls = renderer.info.render.calls;
-        }
+        renderFrame();
         needsStaticRender = false;
       }
       return;
@@ -1049,6 +1426,24 @@ function bootstrap(): void {
       pedestrianSafetyCooldown = Math.max(0, pedestrianSafetyCooldown - dt);
     }
 
+    // v2.2 Step Challenge mini-games (pause movement until finished; [Esc] steps back)
+    if (stepChallenge.isOpen()) {
+      stepChallenge.update(dt);
+      if (snap.pauseJustPressed) {
+        stepChallenge.cancel();
+      } else if (snap.jumpOrAction || snap.interactJustPressed) {
+        stepChallenge.handleActionKey();
+      }
+      if (stepChallenge.isOpen() || stepChallengeCompletedFor === null) {
+        city.update(dt);
+        particles.update(dt, city.chimneyTops);
+        markers.update(dt);
+        updateSpeechBubbles(dt);
+        renderFrame();
+        return;
+      }
+    }
+
     // Interactive Timing Mini-Bar Overlay (pauses movement cleanly until struck or cancelled)
     if (timingBar.isOpen()) {
       timingBar.update(dt);
@@ -1061,10 +1456,7 @@ function bootstrap(): void {
         city.update(dt);
         particles.update(dt, city.chimneyTops);
         markers.update(dt);
-        if (renderer && webglOk) {
-          renderer.render(scene, camera);
-          lastDrawCalls = renderer.info.render.calls;
-        }
+        renderFrame();
         return;
       }
     }
@@ -1079,10 +1471,7 @@ function bootstrap(): void {
         indoorMiniGame.handleActionKey();
       }
       if (interiors.getActiveId() !== null) {
-        if (renderer && webglOk) {
-          renderer.render(scene, camera);
-          lastDrawCalls = renderer.info.render.calls;
-        }
+        renderFrame();
         return;
       }
     }
@@ -1093,10 +1482,7 @@ function bootstrap(): void {
       hud.update(store.getState(), director.getActiveStep(), null, 0);
       lastRenderedScreen = store.getState().screen;
       needsStaticRender = false;
-      if (renderer && webglOk) {
-        renderer.render(scene, camera);
-        lastDrawCalls = renderer.info.render.calls;
-      }
+      renderFrame();
       return;
     }
 
@@ -1105,10 +1491,7 @@ function bootstrap(): void {
       hud.update(store.getState(), director.getActiveStep(), null, 0);
       lastRenderedScreen = store.getState().screen;
       needsStaticRender = false;
-      if (renderer && webglOk) {
-        renderer.render(scene, camera);
-        lastDrawCalls = renderer.info.render.calls;
-      }
+      renderFrame();
       return;
     }
 
@@ -1122,6 +1505,8 @@ function bootstrap(): void {
       const roomCfg = interiors.getActiveConfig()!;
       interiors.update(dt);
       player.updateIndoor(dt, snap, camera, roomCfg);
+      const indoorStep = player.consumeFootstep();
+      if (indoorStep.step) soundEngine.footstep(true, indoorStep.running);
 
       const hotspot = interiors.findNearbyHotspot(player.position);
       if (hotspot && snap.interactJustPressed) {
@@ -1133,10 +1518,7 @@ function bootstrap(): void {
         } else if (hotspot.id === 'exit_door') {
           exitIndoorRoom(false);
           hud.showToast('Stepped back outside into Edwardian Edinburgh.', 'info');
-          if (renderer && webglOk) {
-            renderer.render(scene, camera);
-            lastDrawCalls = renderer.info.render.calls;
-          }
+          renderFrame();
           return;
         }
       }
@@ -1151,10 +1533,7 @@ function bootstrap(): void {
         0,
         `🏛 INDOORS • ${roomCfg.title}`,
       );
-      if (renderer && webglOk) {
-        renderer.render(scene, camera);
-        lastDrawCalls = renderer.info.render.calls;
-      }
+      renderFrame();
       return;
     }
 
@@ -1239,6 +1618,7 @@ function bootstrap(): void {
       }
     }
 
+    player.setCameraZoom(grandMarchActive ? 1.55 : 1);
     const activeVehAfterSafety = vehicles.getActiveVehicle();
     if (activeVehAfterSafety) {
       followTargetScratch.pos.x = activeVehAfterSafety.x;
@@ -1250,6 +1630,8 @@ function bootstrap(): void {
     } else {
       player.update(dt, snap, camera, store.getState().alertStars);
     }
+    const outdoorStep = player.consumeFootstep();
+    if (outdoorStep.step && !activeVehAfterSafety) soundEngine.footstep(false, outdoorStep.running);
 
     // Update NPCs (140 Citizens, Bobbies, Inspector MacLeod, Black Marias, Grand March)
     const stateBeforeNpcs = store.getState();
@@ -1264,6 +1646,10 @@ function bootstrap(): void {
     if (npcRes.whistleBlown) {
       soundEngine.playSfx('whistle');
     }
+    lastCrowdEstimate = Math.min(
+      1,
+      (npcRes.nearbyUnralliedCitizens + (grandMarchActive ? 8 : 0)) / 8,
+    );
 
     // Subtle placard wave when chanting on foot during M6 or chant steps
     if (snap.jumpOrAction && !activeVeh) {
@@ -1341,6 +1727,7 @@ function bootstrap(): void {
 
     // Check 12 Hidden History Postcards (auto-pickup within 3.2m or [E] within 4.6m)
     let postcardCollected = false;
+    let postcardPopup: PostcardDef | null = null;
     for (let i = 0; i < uncollectedPostcards.length; i += 1) {
       const card = uncollectedPostcards[i];
       const d = dist2D(player.position.x, player.position.z, card.position.x, card.position.z);
@@ -1357,11 +1744,29 @@ function bootstrap(): void {
             `History Postcard #${card.number}: ${card.title} (${count}/12)`,
             'support',
           );
+          if (!postcardPopup) postcardPopup = card;
         }
       }
     }
     if (postcardCollected) {
       syncWorldMarkers();
+    }
+    if (postcardPopup && !timingBar.isOpen() && !stepChallenge.isOpen()) {
+      const stNow = store.getState();
+      const count = stNow.collectedPostcards.length;
+      const nextReward = UNLOCKS.find(
+        (u) => !u.isUnlocked(stNow) && /postcard/i.test(u.requirement),
+      );
+      const hint = nextReward
+        ? `Next reward: ${nextReward.label} — ${nextReward.requirement} (you have ${count}).`
+        : null;
+      postMissionQueue = [{ kind: 'unlocks' }, ...postMissionQueue];
+      store.setScreen('postcard');
+      modals.showPostcardPopup(postcardPopup, POSTCARD_DID_YOU_KNOW[postcardPopup.id], count, hint);
+      hideSpeechBubbles();
+      lastRenderedScreen = 'postcard';
+      renderFrame();
+      return;
     }
 
     // Check Available Mission Start Beacons ([E] when no mission active)
@@ -1425,8 +1830,33 @@ function bootstrap(): void {
           effectiveInteract = true;
         }
 
-        // Open interactive Brass Timing Mini-Bar before completing iconic hands-on steps
-        if (inRange && stepBeforeUpdate.requiresTimingBar) {
+        // v2.2 Step Challenge mini-game (takes the place of the timing bar where one exists)
+        const challengeSpec = inRange ? getStepChallenge(stepBeforeUpdate.id) : null;
+        if (challengeSpec) {
+          if (stepChallengeCompletedFor === stepBeforeUpdate.id) {
+            effectiveInteract = true;
+            stepChallengeCompletedFor = null;
+          } else if (effectiveInteract) {
+            effectiveInteract = false;
+            missionConsumedInteract = true;
+            const stepId = stepBeforeUpdate.id;
+            markers.setPrompt(null, '');
+            stepChallenge.open(
+              challengeSpec,
+              () => {
+                stepChallengeCompletedFor = stepId;
+                particles.spawnCheerSparkles({
+                  x: player.position.x,
+                  y: 2.2,
+                  z: player.position.z,
+                });
+              },
+              () => {
+                hud.showToast('Stepped back — press [E] at the beacon to try again.', 'info');
+              },
+            );
+          }
+        } else if (inRange && stepBeforeUpdate.requiresTimingBar) {
           if (timingBarCompletedThisFrame) {
             effectiveInteract = true;
             timingBarCompletedThisFrame = false;
@@ -1455,10 +1885,7 @@ function bootstrap(): void {
           0,
           `🏛 INDOORS • ${roomCfg.title}`,
         );
-        if (renderer && webglOk) {
-          renderer.render(scene, camera);
-          lastDrawCalls = renderer.info.render.calls;
-        }
+        renderFrame();
         return;
       }
 
@@ -1544,9 +1971,15 @@ function bootstrap(): void {
             city.setAlertBarricades(0);
             markersDirty = true;
             if (ev.toast) hud.showToast(ev.toast, 'support');
+            if (ev.missionId) {
+              showMissionStamp(getMissionById(ev.missionId));
+              queuePostMission(ev.missionId, ev.missionId === 'm6_grand_march');
+            }
             if (ev.newspaper) {
               soundEngine.playSfx('newspaper_press');
-              openNewspaperModal(ev.newspaper, ev.missionId === 'm6_grand_march');
+              openNewspaperModal(ev.newspaper, false);
+            } else if (ev.missionId) {
+              advancePostMissionQueue();
             }
             break;
           }
@@ -1591,10 +2024,7 @@ function bootstrap(): void {
             0,
             `🏛 INDOORS • ${roomCfg.title}`,
           );
-          if (renderer && webglOk) {
-            renderer.render(scene, camera);
-            lastDrawCalls = renderer.info.render.calls;
-          }
+          renderFrame();
           return;
         }
       }
@@ -1733,7 +2163,13 @@ function bootstrap(): void {
       latestState.screen === 'playing'
         ? updateInteractionPrompt(activeStep, currentAvailable, npcRes.nearbyUnralliedCitizens)
         : null;
+    markers.setViewerPos(player.position.x, player.position.z);
     markers.update(dt);
+    if (latestState.screen === 'playing') {
+      updateSpeechBubbles(dt);
+    } else {
+      hideSpeechBubbles();
+    }
 
     // Update HUD & Live Rotating 2D GTA Minimap
     const activeStreetEv = streetEvents.getActive();
@@ -1798,13 +2234,24 @@ function bootstrap(): void {
     minimap.render(minimapFrameScratch);
 
     // Render 3D WebGL Frame
-    if (renderer && webglOk) {
-      renderer.render(scene, camera);
-      lastDrawCalls = renderer.info.render.calls;
+    renderFrame();
+    if (store.getState().screen === 'playing') {
+      quality.sample(rawDt * 1000, dt);
     }
   };
 
   requestAnimationFrame(tick);
+}
+
+// v2.2 Offline play: cache the game on the Chromebook after the first visit (production builds only)
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener(
+    'load',
+    () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => undefined);
+    },
+    { once: true },
+  );
 }
 
 if (document.readyState === 'loading') {

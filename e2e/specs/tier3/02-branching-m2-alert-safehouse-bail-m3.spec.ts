@@ -30,7 +30,7 @@ test.describe('Tier 3 — Branching M2A vs M2B, Alert/Bail Safety & Mission 3 Sk
     const briefing = page.getByTestId(TEST_IDS.modalBriefing);
     if (await briefing.isVisible().catch(() => false)) {
       const src = await page.getByTestId(TEST_IDS.briefingPortrait).getAttribute('src');
-      expect(src ?? '').toContain('portrait_inglis.png');
+      expect(src ?? '').toMatch(/portrait_inglis\.(png|webp)/);
       const badgeAndBody = await briefing.innerText();
       expect(badgeAndBody).toMatch(/suffragist|nuwss/i);
       await acceptBriefingIfOpen(page);
@@ -46,7 +46,7 @@ test.describe('Tier 3 — Branching M2A vs M2B, Alert/Bail Safety & Mission 3 Sk
     await teacherJumpToMission(page, TEST_IDS.teacherJumpM2b, { acceptBriefing: false });
     if (await briefing.isVisible().catch(() => false)) {
       const src = await page.getByTestId(TEST_IDS.briefingPortrait).getAttribute('src');
-      expect(src ?? '').toContain('portrait_pankhurst.png');
+      expect(src ?? '').toMatch(/portrait_pankhurst\.(png|webp)/);
       const badgeAndBody = await briefing.innerText();
       expect(badgeAndBody).toMatch(/suffragette|wspu/i);
       await acceptBriefingIfOpen(page);
@@ -92,7 +92,7 @@ test.describe('Tier 3 — Branching M2A vs M2B, Alert/Bail Safety & Mission 3 Sk
         return { src: el.getAttribute('src') ?? el.src, ok: el.complete && el.naturalWidth > 0 };
       });
       expect(portraitInfo.ok, 'M3 briefing portrait must decode cleanly').toBe(true);
-      expect(portraitInfo.src).toContain('portrait_dunlop.png');
+      expect(portraitInfo.src).toMatch(/portrait_dunlop\.(png|webp)/);
       await expect(page.getByTestId(TEST_IDS.briefingTitle)).toContainText(/Deeds on the Skyline/i);
       await acceptBriefingIfOpen(page);
     }

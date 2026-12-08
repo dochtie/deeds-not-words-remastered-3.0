@@ -985,7 +985,36 @@ export async function dismissNewspaperIfOpen(page: Page, waitAppearMs = 1_500): 
     await expect(modal).toBeHidden({ timeout: 1_500 });
   }).toPass({ timeout: 10_000, intervals: [250, 400, 500] });
 
+  // v2.2: a finished mission is followed by a short quiz, a "why this path?" prompt and reward cards
+  await dismissLearningScreensIfOpen(page);
   return true;
+}
+
+/** v2.2: clicks through the post-mission quiz, path-reason prompt, reward cards and postcard pop-ups. */
+export async function dismissLearningScreensIfOpen(page: Page, waitAppearMs = 1_200): Promise<number> {
+  const anyScreen = page.locator(
+    '[data-testid="modal-quiz"], [data-testid="modal-reason"], [data-testid="modal-unlock"], [data-testid="modal-postcard"]'
+  );
+  let dismissed = 0;
+  for (let i = 0; i < 8; i += 1) {
+    try {
+      await anyScreen.first().waitFor({ state: 'visible', timeout: waitAppearMs });
+    } catch {
+      break;
+    }
+    if (await page.getByTestId('modal-quiz').isVisible().catch(() => false)) {
+      await page.getByTestId('quiz-option-1').click();
+      await page.getByTestId('btn-quiz-continue').click();
+    } else if (await page.getByTestId('modal-reason').isVisible().catch(() => false)) {
+      await page.getByTestId('btn-reason-skip').click();
+    } else if (await page.getByTestId('modal-unlock').isVisible().catch(() => false)) {
+      await page.getByTestId('btn-unlock-later').click();
+    } else if (await page.getByTestId('modal-postcard').isVisible().catch(() => false)) {
+      await page.getByTestId('btn-postcard-continue').click();
+    }
+    dismissed += 1;
+  }
+  return dismissed;
 }
 
 export async function ensureGameFocus(page: Page): Promise<void> {

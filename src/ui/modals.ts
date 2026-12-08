@@ -8,10 +8,24 @@ import type {
   NewspaperIssue,
   OutfitStyle,
   PlayerCustomization,
+  GraphicsQuality,
   PostcardDef,
   SashColor,
+  SfxName,
 } from '../types/game';
 import { CITY_LAYOUT } from '../world/cityData';
+import type { BranchSlot, MissionQuiz, RealOrGame } from '../data/learning';
+import { UNLOCKS, isStyleAvailable, type UnlockDef } from '../data/unlocks';
+import {
+  buildCertificate,
+  buildClassProgressPanel,
+  buildPostcardPopup,
+  buildQuizModal,
+  buildReasonModal,
+  buildReportExtras,
+  buildUnlockModal,
+  type LearningHooks,
+} from './learningModals';
 
 export interface ModalCallbacks {
   onStartNewOrContinue(customization: PlayerCustomization, reset: boolean): void;
@@ -24,6 +38,11 @@ export interface ModalCallbacks {
   onUpdateAccessibility(patch: Partial<AccessibilitySettings>): void;
   onReadAloud(text: string): void;
   onStopReadAloud(): void;
+  // v2.2
+  onPlaySfx(name: SfxName): void;
+  onSetPupilName(name: string): void;
+  onOpenCertificate(): void;
+  onToggleFullscreen(): void;
 }
 
 const DISTRICT_NAMES: Readonly<Record<DistrictId, string>> = CITY_LAYOUT.districts.reduce(
@@ -213,7 +232,8 @@ export class ModalController {
     const splashImg = document.createElement('img');
     splashImg.className = 'dnw-title-splash-img';
     splashImg.dataset.testid = 'title-splash-img';
-    splashImg.src = './assets/art/title_splash.png';
+    splashImg.src = './assets/art/title_splash.webp';
+    splashImg.decoding = 'async';
     splashImg.alt =
       'Deeds Not Words: 1909 — Edwardian tram, Parliament clocktower, Suffragette motorcar, and campaigners';
     splashWrap.appendChild(splashImg);
@@ -249,7 +269,14 @@ export class ModalController {
       { value: 'coat_hat', testId: 'select-outfit-coat', label: 'Coat & Hat' },
       { value: 'blouse_boater', testId: 'select-outfit-boater', label: 'Blouse & Boater' },
       { value: 'tweed_cap', testId: 'select-outfit-tweed', label: 'Tweed & Cap' },
+      { value: 'fishwife_shawl', testId: 'select-outfit-fishwife', label: 'Musselburgh Fishwife' },
+      { value: 'graduate_gown', testId: 'select-outfit-graduate', label: 'University Graduate' },
+      { value: 'tartan_cloak', testId: 'select-outfit-tartan', label: 'Tartan Cloak & Tam' },
     ];
+    if (!isStyleAvailable(selectedOutfit, state)) selectedOutfit = 'coat_hat';
+    if (!isStyleAvailable(selectedSash, state)) selectedSash = 'wspu_tricolour';
+    const lockFor = (value: OutfitStyle | SashColor): UnlockDef | undefined =>
+      UNLOCKS.find((u) => u.value === value && !u.isUnlocked(state));
 
     const outfitButtons: HTMLButtonElement[] = [];
     const syncOutfitButtons = () => {
@@ -261,10 +288,16 @@ export class ModalController {
     };
 
     for (const opt of outfitOptions) {
-      const btn = createElement('button', 'dnw-choice-btn', opt.label);
+      const locked = lockFor(opt.value);
+      const btn = createElement('button', `dnw-choice-btn ${locked ? 'is-locked' : ''}`, locked ? `🔒 ${opt.label}` : opt.label);
       btn.type = 'button';
       btn.dataset.testid = opt.testId;
       btn.dataset.value = opt.value;
+      if (locked) {
+        btn.disabled = true;
+        btn.title = `Locked — ${locked.requirement}`;
+        btn.appendChild(createElement('span', 'dnw-lock-req', locked.requirement));
+      }
       btn.addEventListener('click', () => {
         selectedOutfit = opt.value;
         syncOutfitButtons();
@@ -304,6 +337,18 @@ export class ModalController {
         label: 'Scottish Tartan',
         swatchClass: 'dnw-swatch--tartan',
       },
+      {
+        value: 'wfl_green_gold',
+        testId: 'select-sash-wfl',
+        label: "Women's Freedom League",
+        swatchClass: 'dnw-swatch--wfl',
+      },
+      {
+        value: 'gude_cause_gold',
+        testId: 'select-sash-gude',
+        label: 'Gude Cause Gold',
+        swatchClass: 'dnw-swatch--gude',
+      },
     ];
 
     const sashButtons: HTMLButtonElement[] = [];
@@ -316,14 +361,20 @@ export class ModalController {
     };
 
     for (const opt of sashOptions) {
-      const btn = createElement('button', 'dnw-choice-btn dnw-choice-btn--sash');
+      const locked = lockFor(opt.value);
+      const btn = createElement('button', `dnw-choice-btn dnw-choice-btn--sash ${locked ? 'is-locked' : ''}`);
       btn.type = 'button';
       btn.dataset.testid = opt.testId;
       btn.dataset.value = opt.value;
       const swatch = createElement('span', `dnw-swatch ${opt.swatchClass}`);
       swatch.setAttribute('aria-hidden', 'true');
-      const lbl = createElement('span', 'dnw-choice-text', opt.label);
+      const lbl = createElement('span', 'dnw-choice-text', locked ? `🔒 ${opt.label}` : opt.label);
       btn.append(swatch, lbl);
+      if (locked) {
+        btn.disabled = true;
+        btn.title = `Locked — ${locked.requirement}`;
+        lbl.appendChild(createElement('span', 'dnw-lock-req', locked.requirement));
+      }
       btn.addEventListener('click', () => {
         selectedSash = opt.value;
         syncSashButtons();
@@ -333,6 +384,20 @@ export class ModalController {
     }
     syncSashButtons();
     sashGroup.append(sashLabel, sashGrid);
+
+    // v2.2 Pupil first name (used on the certificate & teacher progress code)
+    const nameGroup = createElement('label', 'dnw-selector-group dnw-name-group');
+    const nameLabel = createElement('span', 'dnw-selector-label', 'Your first name (for your certificate)');
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'dnw-name-input';
+    nameInput.maxLength = 20;
+    nameInput.autocomplete = 'off';
+    nameInput.placeholder = 'e.g. Ava';
+    nameInput.value = state.pupilName ?? '';
+    nameInput.dataset.testid = 'input-pupil-name';
+    nameInput.addEventListener('change', () => this.callbacks.onSetPupilName(nameInput.value));
+    nameGroup.append(nameLabel, nameInput);
 
     // Primary launch buttons
     const ctaStack = createElement('div', 'dnw-title-cta-stack');
@@ -346,6 +411,7 @@ export class ModalController {
     playBtn.dataset.testid = 'btn-play-game';
     playBtn.addEventListener('click', () => {
       this.callbacks.onStopReadAloud();
+      this.callbacks.onSetPupilName(nameInput.value);
       this.callbacks.onStartNewOrContinue(
         { outfitStyle: selectedOutfit, sashColor: selectedSash },
         false,
@@ -362,6 +428,7 @@ export class ModalController {
     newBtn.hidden = !hasExistingSave;
     newBtn.addEventListener('click', () => {
       this.callbacks.onStopReadAloud();
+      this.callbacks.onSetPupilName(nameInput.value);
       this.callbacks.onStartNewOrContinue(
         { outfitStyle: selectedOutfit, sashColor: selectedSash },
         true,
@@ -405,9 +472,14 @@ export class ModalController {
       this.callbacks.onUpdateAccessibility({ muted: mutedOn });
     });
 
-    quickBar.append(dyslexiaBtn, muteBtn);
+    const fullBtn = createElement('button', 'dnw-btn dnw-btn--ghost dnw-btn--sm', 'Full Screen ⛶');
+    fullBtn.type = 'button';
+    fullBtn.dataset.testid = 'btn-title-fullscreen';
+    fullBtn.addEventListener('click', () => this.callbacks.onToggleFullscreen());
 
-    setupCol.append(setupHeading, setupIntro, outfitGroup, sashGroup, ctaStack, quickBar);
+    quickBar.append(dyslexiaBtn, muteBtn, fullBtn);
+
+    setupCol.append(setupHeading, setupIntro, outfitGroup, sashGroup, nameGroup, ctaStack, quickBar);
     screen.append(artCol, setupCol);
 
     this.mountOverlay(screen, 'dnw-modal-backdrop--title');
@@ -441,7 +513,7 @@ export class ModalController {
     const badge = createElement('span', `dnw-badge dnw-badge--${badgeTone}`, badgeLabel);
     badge.dataset.testid = 'briefing-badge';
 
-    const slotLabel = createElement('span', 'dnw-slot-pill', `Mission ${mission.slot} of 6`);
+    const slotLabel = createElement('span', 'dnw-slot-pill', `Mission ${mission.slot} of 9`);
     header.append(badge, slotLabel);
 
     // Optional Branch Switcher for Missions 2 & 4
@@ -497,7 +569,7 @@ export class ModalController {
     const portraitImg = document.createElement('img');
     portraitImg.className = 'dnw-portrait-img';
     portraitImg.dataset.testid = 'briefing-portrait';
-    portraitImg.src = `./assets/art/portrait_${mission.giver}.png`;
+    portraitImg.src = `./assets/art/portrait_${mission.giver}.webp`;
     portraitImg.alt = mission.giverName;
 
     const giverName = createElement('div', 'dnw-portrait-caption', mission.giverName);
@@ -891,7 +963,17 @@ export class ModalController {
 
     footer.append(readBtn, printBtn, continueBtn);
 
-    modal.append(header, comparisonEl, statsRow, cfeSection, ttsNotice, footer);
+    const extras = buildReportExtras(state, this.learningHooks());
+    const certBtn = createElement('button', 'dnw-btn dnw-btn--secondary', 'My Certificate');
+    certBtn.type = 'button';
+    certBtn.dataset.testid = 'btn-report-certificate';
+    certBtn.addEventListener('click', () => {
+      this.callbacks.onStopReadAloud();
+      this.callbacks.onOpenCertificate();
+    });
+    footer.insertBefore(certBtn, printBtn);
+
+    modal.append(header, comparisonEl, statsRow, extras, cfeSection, ttsNotice, footer);
     this.mountOverlay(modal, 'dnw-modal-backdrop--report');
   }
 
@@ -1013,7 +1095,48 @@ export class ModalController {
       `Progress: ${state.completedSlots.length}/9 Mission Slots • Postcards: ${state.collectedPostcards.length}/12 • Support: ${state.publicSupport}% • Press: ${state.pressCoverage}%`,
     );
 
-    leftCol.append(toggleDyslexia, toggleMute, touchBtn, progressSummary);
+    // v2.2 Graphics quality (Auto / Smooth / Sharp)
+    const gfxLabels: Record<GraphicsQuality, { title: string; desc: string }> = {
+      auto: { title: 'Auto', desc: 'Adjusts sharpness to keep the game smooth on this Chromebook.' },
+      smooth: { title: 'Smooth', desc: 'Lower resolution, no outlines — best for slower Chromebooks.' },
+      sharp: { title: 'Sharp', desc: 'Full resolution and ink outlines — for faster computers.' },
+    };
+    const gfxOrder: GraphicsQuality[] = ['auto', 'smooth', 'sharp'];
+    let gfx: GraphicsQuality = acc.graphicsQuality ?? 'auto';
+    const gfxBtn = createElement('button', 'dnw-toggle-row is-on');
+    gfxBtn.type = 'button';
+    gfxBtn.dataset.testid = 'toggle-graphics';
+    const gfxCopy = createElement('span', 'dnw-toggle-copy');
+    const gfxTitle = createElement('strong', 'dnw-toggle-title', 'Graphics');
+    const gfxDesc = createElement('span', 'dnw-toggle-desc', gfxLabels[gfx].desc);
+    gfxCopy.append(gfxTitle, gfxDesc);
+    const gfxPill = createElement('span', 'dnw-toggle-pill', gfxLabels[gfx].title);
+    gfxBtn.append(gfxCopy, gfxPill);
+    gfxBtn.addEventListener('click', () => {
+      gfx = gfxOrder[(gfxOrder.indexOf(gfx) + 1) % gfxOrder.length];
+      gfxPill.textContent = gfxLabels[gfx].title;
+      gfxDesc.textContent = gfxLabels[gfx].desc;
+      acc = { ...acc, graphicsQuality: gfx };
+      this.callbacks.onUpdateAccessibility({ graphicsQuality: gfx });
+    });
+
+    const toggleVignette = makeSwitchRow(
+      'Cinema Vignette',
+      'Softly darkened screen edges for a film-like look.',
+      'toggle-vignette',
+      acc.vignette ?? true,
+      (next) => {
+        acc = { ...acc, vignette: next };
+        this.callbacks.onUpdateAccessibility({ vignette: next });
+      },
+    );
+
+    const fullscreenBtn = createElement('button', 'dnw-btn dnw-btn--secondary dnw-btn--sm', 'Full Screen ⛶');
+    fullscreenBtn.type = 'button';
+    fullscreenBtn.dataset.testid = 'btn-fullscreen';
+    fullscreenBtn.addEventListener('click', () => this.callbacks.onToggleFullscreen());
+
+    leftCol.append(toggleDyslexia, toggleMute, touchBtn, gfxBtn, toggleVignette, fullscreenBtn, progressSummary);
 
     // RIGHT COLUMN: Teacher Tools Drawer (Always expanded & ready for classroom use)
     const rightCol = createElement('div', 'dnw-pause-col dnw-teacher-col');
@@ -1123,11 +1246,60 @@ export class ModalController {
 
     teacherActions.append(openReportBtn, resetBtn);
 
-    rightCol.append(teacherModes, jumpHeading, jumpGrid, teacherActions, confirmWrap);
+    rightCol.append(teacherModes, jumpHeading, jumpGrid, teacherActions, confirmWrap, buildClassProgressPanel());
     columns.append(leftCol, rightCol);
     modal.append(header, columns);
 
     this.mountOverlay(modal);
+  }
+
+  // ==========================================================================
+  // 7. v2.2 Learning screens
+  // ==========================================================================
+  private learningHooks(): LearningHooks {
+    return {
+      sfx: (name) => this.callbacks.onPlaySfx(name),
+      readAloud: (text) => this.callbacks.onReadAloud(text),
+      close: () => {
+        this.callbacks.onStopReadAloud();
+        this.callbacks.onCloseModal();
+      },
+    };
+  }
+
+  showQuiz(
+    mission: MissionDef,
+    quiz: MissionQuiz,
+    rog: RealOrGame | undefined,
+    previouslyAnswered: boolean,
+    onAnswer: (correct: boolean) => void,
+  ): void {
+    this.mountOverlay(buildQuizModal(mission, quiz, rog, previouslyAnswered, this.learningHooks(), onAnswer));
+  }
+
+  showPostcardPopup(card: PostcardDef, didYouKnow: string | undefined, count: number, unlockHint: string | null): void {
+    this.mountOverlay(buildPostcardPopup(card, didYouKnow, count, unlockHint, this.learningHooks()));
+  }
+
+  showUnlock(unlock: UnlockDef, onWear: () => void): void {
+    this.mountOverlay(buildUnlockModal(unlock, this.learningHooks(), onWear));
+  }
+
+  showReasonPrompt(slot: BranchSlot, path: 'suffragist' | 'suffragette', onSubmit: (reason: string) => void): void {
+    this.mountOverlay(buildReasonModal(slot, path, this.learningHooks(), onSubmit));
+  }
+
+  showCertificate(state: Readonly<GameState>, profile: CampaignProfile, onBack: () => void): void {
+    this.mountOverlay(
+      buildCertificate(
+        state,
+        PROFILE_COPY[profile].title,
+        this.learningHooks(),
+        (name) => this.callbacks.onSetPupilName(name),
+        onBack,
+      ),
+      'dnw-modal-backdrop--report',
+    );
   }
 
   syncMuteState(muted: boolean): void {
