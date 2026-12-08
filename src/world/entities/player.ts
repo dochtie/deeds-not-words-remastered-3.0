@@ -10,8 +10,11 @@ import type { InputSnapshot } from '../../core/input';
 import {
   type CityLayout,
   WORLD_PLAYABLE_LIMIT,
+  isPointInSolidBuilding,
   resolveCircleAABB,
 } from '../cityData';
+import { createFaceTexture } from '../faceTexture';
+import { attachGroupOutlines } from '../outline';
 
 const PLAYER_RADIUS = 0.55;
 const WALK_SPEED = 7.0;
@@ -30,6 +33,10 @@ const CAM_MAX_PITCH = 0.85;
 const CAM_MIN_GROUND_Y = 1.6;
 const CAM_WORLD_LIMIT = WORLD_PLAYABLE_LIMIT + 6;
 const ORBIT_HOLD_SEC = 2.0;
+/** Camera wall-collision: samples along the player→camera line and the camera's own radius. */
+const CAM_COLLISION_SAMPLES = 12;
+const CAM_COLLISION_RADIUS = 0.45;
+const CAM_MIN_COLLIDED_DIST = 2.4;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -66,6 +73,32 @@ function createSashTexture(sashColor: SashColor): THREE.CanvasTexture | null {
     ctx.fillRect(0, 22, 64, 20);
     ctx.fillStyle = '#1B7A43';
     ctx.fillRect(0, 42, 64, 22);
+  } else if (sashColor === 'wfl_green_gold') {
+    // Women's Freedom League: Green, White, Gold
+    ctx.fillStyle = '#1B7A43';
+    ctx.fillRect(0, 0, 64, 22);
+    ctx.fillStyle = '#FAF8F2';
+    ctx.fillRect(0, 22, 64, 20);
+    ctx.fillStyle = '#D9A520';
+    ctx.fillRect(0, 42, 64, 22);
+  } else if (sashColor === 'gude_cause_gold') {
+    // Embroidered gold banner sash with purple borders and little thistles
+    ctx.fillStyle = '#E2B33C';
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.fillStyle = '#5B1E7A';
+    ctx.fillRect(0, 0, 64, 10);
+    ctx.fillRect(0, 54, 64, 10);
+    ctx.fillStyle = '#FFF4C8';
+    ctx.fillRect(0, 10, 64, 2);
+    ctx.fillRect(0, 52, 64, 2);
+    for (let x = 8; x < 64; x += 16) {
+      ctx.fillStyle = '#7A3E9A';
+      ctx.beginPath();
+      ctx.arc(x, 28, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2E7D46';
+      ctx.fillRect(x - 1, 31, 2, 8);
+    }
   } else {
     // Scottish Tartan (Forest Green, Navy, Gold & Crimson checks)
     ctx.fillStyle = '#1B5E3C';
@@ -117,6 +150,59 @@ function createPlacardTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
+type PatternKind = 'fishwife_skirt' | 'fishwife_shawl' | 'red_tartan';
+
+function createPatternTexture(kind: PatternKind): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  if (kind === 'fishwife_skirt') {
+    // Bold striped petticoat of the Newhaven / Musselburgh fishwives
+    for (let y = 0; y < 64; y += 8) {
+      ctx.fillStyle = (y / 8) % 2 === 0 ? '#F3E7C4' : '#C0392B';
+      ctx.fillRect(0, y, 64, 8);
+    }
+    ctx.fillStyle = 'rgba(30,40,90,0.55)';
+    for (let y = 3; y < 64; y += 16) ctx.fillRect(0, y, 64, 2);
+  } else if (kind === 'fishwife_shawl') {
+    // Blue-and-white checked shawl
+    ctx.fillStyle = '#F4F1E6';
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.fillStyle = 'rgba(31, 58, 122, 0.75)';
+    for (let i = 0; i < 64; i += 16) {
+      ctx.fillRect(i, 0, 8, 64);
+      ctx.fillRect(0, i, 64, 8);
+    }
+  } else {
+    // Red tartan cloak (crimson ground, green & navy bands, yellow overstripe)
+    ctx.fillStyle = '#A61E22';
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.fillStyle = 'rgba(20, 60, 40, 0.75)';
+    ctx.fillRect(0, 10, 64, 12);
+    ctx.fillRect(10, 0, 12, 64);
+    ctx.fillStyle = 'rgba(20, 28, 70, 0.7)';
+    ctx.fillRect(0, 40, 64, 8);
+    ctx.fillRect(40, 0, 8, 64);
+    ctx.fillStyle = '#E8C547';
+    ctx.fillRect(0, 31, 64, 2);
+    ctx.fillRect(31, 0, 2, 64);
+    ctx.fillStyle = '#F5F0E0';
+    ctx.fillRect(0, 54, 64, 1);
+    ctx.fillRect(54, 0, 1, 64);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class PlayerController {
   readonly mesh: THREE.Group;
   position: Vec2;
@@ -132,6 +218,13 @@ export class PlayerController {
   private readonly hatCoatGroup: THREE.Group;
   private readonly hatBoaterGroup: THREE.Group;
   private readonly hatCapGroup: THREE.Group;
+  private readonly hatScarfGroup: THREE.Group;
+  private readonly hatMortarGroup: THREE.Group;
+  private readonly hatTamGroup: THREE.Group;
+  private readonly capeMesh: THREE.Mesh;
+  private readonly creelProp: THREE.Group;
+  private readonly capeMat: THREE.MeshLambertMaterial;
+  private readonly patternTextures: Record<PatternKind, THREE.CanvasTexture | null>;
   private readonly megaphoneProp: THREE.Mesh;
   private readonly placardProp: THREE.Group;
 
@@ -141,6 +234,13 @@ export class PlayerController {
   private readonly sleeveMat: THREE.MeshLambertMaterial;
   private readonly sashMat: THREE.MeshLambertMaterial;
   private readonly sashTextures: Record<SashColor, THREE.CanvasTexture | null>;
+
+  /** Set when a foot lands; read & cleared by consumeFootstep() for the sound engine. */
+  private footstepPending = false;
+  private footstepRunning = false;
+  private camCollisionScale = 1;
+  private camZoomScale = 1;
+  private camZoomTarget = 1;
 
   // Physics & animation state
   private velX = 0;
@@ -188,7 +288,15 @@ export class PlayerController {
       wspu_tricolour: createSashTexture('wspu_tricolour'),
       suffragist_r_w_g: createSashTexture('suffragist_r_w_g'),
       scottish_tartan: createSashTexture('scottish_tartan'),
+      wfl_green_gold: createSashTexture('wfl_green_gold'),
+      gude_cause_gold: createSashTexture('gude_cause_gold'),
     };
+    this.patternTextures = {
+      fishwife_skirt: createPatternTexture('fishwife_skirt'),
+      fishwife_shawl: createPatternTexture('fishwife_shawl'),
+      red_tartan: createPatternTexture('red_tartan'),
+    };
+    this.capeMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
 
     // Ground contact shadow (no realtime shadow map needed)
     const shadowMat = new THREE.MeshBasicMaterial({
@@ -326,16 +434,45 @@ export class PlayerController {
 
     const vertexColorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 
-    // Head & Hair Bun (merged into 1 draw call)
-    const headGeo = new THREE.SphereGeometry(0.185, 10, 8);
-    headGeo.translate(0, 1.48, 0);
-    const bunGeo = new THREE.SphereGeometry(0.11, 8, 6);
-    bunGeo.translate(0, 1.47, -0.16);
-    const headMerged = mergeColoredParts([
-      { geo: headGeo, color: skinMat.color.getHex() },
-      { geo: bunGeo, color: hairMat.color.getHex() },
-    ]);
-    this.bodyGroup.add(new THREE.Mesh(headMerged, vertexColorMat));
+    // Head with a painted face (eyes, brows, smile, rosy cheeks, swept hair) + hair bun
+    const faceTex = createFaceTexture({ skin: '#e8bfa0', hair: '#3b281c', size: 256 });
+    const headMat = new THREE.MeshLambertMaterial({
+      color: faceTex ? 0xffffff : skinMat.color.getHex(),
+      map: faceTex,
+    });
+    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.185, 18, 12), headMat);
+    headMesh.position.y = 1.48;
+    headMesh.name = 'player_head';
+    this.bodyGroup.add(headMesh);
+    const bunMesh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), hairMat);
+    bunMesh.position.set(0, 1.47, -0.16);
+    this.bodyGroup.add(bunMesh);
+
+    // Shoulder cape / shawl (tartan cloak & fishwife outfits)
+    this.capeMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.2, 0.42, 0.6, 12, 1, true),
+      this.capeMat,
+    );
+    this.capeMesh.position.y = 1.02;
+    this.capeMesh.visible = false;
+    this.bodyGroup.add(this.capeMesh);
+
+    // Fishwife's wicker creel (basket) carried on the back
+    this.creelProp = new THREE.Group();
+    const creelMat = new THREE.MeshLambertMaterial({ color: 0x9a7444 });
+    const creel = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.17, 0.42, 8, 1, true), creelMat);
+    creelMat.side = THREE.DoubleSide;
+    creel.position.set(0, 1.0, -0.3);
+    this.creelProp.add(creel);
+    const creelBand = new THREE.Mesh(
+      new THREE.TorusGeometry(0.2, 0.025, 4, 10),
+      new THREE.MeshLambertMaterial({ color: 0x5e4426 }),
+    );
+    creelBand.rotation.x = Math.PI / 2;
+    creelBand.position.set(0, 1.18, -0.3);
+    this.creelProp.add(creelBand);
+    this.creelProp.visible = false;
+    this.bodyGroup.add(this.creelProp);
 
     // 3 Edwardian Hat Variants (1 merged draw call each; only one visible at a time)
     this.hatCoatGroup = new THREE.Group();
@@ -394,6 +531,77 @@ export class PlayerController {
     );
     this.bodyGroup.add(this.hatCapGroup);
 
+    // Fishwife's knotted headscarf
+    this.hatScarfGroup = new THREE.Group();
+    this.hatScarfGroup.position.y = 1.5;
+    const scarfGeo = new THREE.SphereGeometry(0.205, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    scarfGeo.rotateX(-0.35);
+    const knotGeo = new THREE.SphereGeometry(0.06, 6, 4);
+    knotGeo.translate(0, -0.06, -0.2);
+    this.hatScarfGroup.add(
+      new THREE.Mesh(
+        mergeColoredParts([
+          { geo: scarfGeo, color: 0xd6a83a },
+          { geo: knotGeo, color: 0xb8892a },
+        ]),
+        vertexColorMat,
+      ),
+    );
+    this.bodyGroup.add(this.hatScarfGroup);
+
+    // Graduate's mortarboard with gold tassel
+    this.hatMortarGroup = new THREE.Group();
+    this.hatMortarGroup.position.y = 1.62;
+    const mortarCapGeo = new THREE.CylinderGeometry(0.19, 0.2, 0.1, 10);
+    mortarCapGeo.translate(0, 0.02, 0);
+    const mortarBoardGeo = new THREE.BoxGeometry(0.46, 0.03, 0.46);
+    mortarBoardGeo.rotateY(Math.PI / 4);
+    mortarBoardGeo.translate(0, 0.085, 0);
+    const tasselGeo = new THREE.BoxGeometry(0.025, 0.16, 0.025);
+    tasselGeo.translate(0.2, 0.02, 0.04);
+    this.hatMortarGroup.add(
+      new THREE.Mesh(
+        mergeColoredParts([
+          { geo: mortarCapGeo, color: 0x141317 },
+          { geo: mortarBoardGeo, color: 0x1b1a20 },
+          { geo: tasselGeo, color: 0xd9a520 },
+        ]),
+        vertexColorMat,
+      ),
+    );
+    this.bodyGroup.add(this.hatMortarGroup);
+
+    // Tam o' shanter with red toorie
+    this.hatTamGroup = new THREE.Group();
+    this.hatTamGroup.position.y = 1.62;
+    const tamGeo = new THREE.SphereGeometry(0.25, 12, 6);
+    tamGeo.scale(1, 0.32, 1);
+    tamGeo.translate(0.03, 0.05, -0.02);
+    const tamBandGeo = new THREE.CylinderGeometry(0.19, 0.19, 0.05, 10);
+    const tooryGeo = new THREE.SphereGeometry(0.05, 6, 4);
+    tooryGeo.translate(0.03, 0.14, -0.02);
+    this.hatTamGroup.add(
+      new THREE.Mesh(
+        mergeColoredParts([
+          { geo: tamGeo, color: 0x1f2a4a },
+          { geo: tamBandGeo, color: 0xa61e22 },
+          { geo: tooryGeo, color: 0xc0392b },
+        ]),
+        vertexColorMat,
+      ),
+    );
+    this.bodyGroup.add(this.hatTamGroup);
+
+    // v2.2 ink outlines on the avatar's body parts (not the floor shadow or props)
+    attachGroupOutlines(
+      this.bodyGroup,
+      0.018,
+      (m) =>
+        m !== this.megaphoneProp &&
+        !this.placardProp.children.includes(m) &&
+        (m.material as THREE.Material).side !== THREE.DoubleSide,
+    );
+
     this.applyCustomization(customization);
     this.syncMeshTransform();
   }
@@ -403,31 +611,79 @@ export class PlayerController {
     const sash: SashColor = customization.sashColor;
 
     // Outfit palette & silhouette
+    const hats: Record<'coat' | 'boater' | 'cap' | 'scarf' | 'mortar' | 'tam', THREE.Group> = {
+      coat: this.hatCoatGroup,
+      boater: this.hatBoaterGroup,
+      cap: this.hatCapGroup,
+      scarf: this.hatScarfGroup,
+      mortar: this.hatMortarGroup,
+      tam: this.hatTamGroup,
+    };
+    const showHat = (which: keyof typeof hats): void => {
+      for (const key of Object.keys(hats) as (keyof typeof hats)[]) {
+        hats[key].visible = key === which;
+      }
+    };
+    const setMap = (mat: THREE.MeshLambertMaterial, tex: THREE.CanvasTexture | null, color: number): void => {
+      mat.map = tex;
+      mat.color.setHex(tex ? 0xffffff : color);
+      mat.needsUpdate = true;
+    };
+
+    this.capeMesh.visible = false;
+    this.creelProp.visible = false;
+    setMap(this.torsoMat, null, 0x2e354f);
+    setMap(this.skirtMat, null, 0x232940);
+    setMap(this.sleeveMat, null, 0x2e354f);
+
     if (style === 'coat_hat') {
-      this.torsoMat.color.setHex(0x2e354f);
-      this.skirtMat.color.setHex(0x232940);
-      this.sleeveMat.color.setHex(0x2e354f);
       this.coatSkirtMesh.scale.set(1.0, 1.0, 1.0);
-      this.hatCoatGroup.visible = true;
-      this.hatBoaterGroup.visible = false;
-      this.hatCapGroup.visible = false;
+      showHat('coat');
     } else if (style === 'blouse_boater') {
-      this.torsoMat.color.setHex(0xf2ede0);
-      this.skirtMat.color.setHex(0x1d4d3a);
-      this.sleeveMat.color.setHex(0xf2ede0);
+      setMap(this.torsoMat, null, 0xf2ede0);
+      setMap(this.skirtMat, null, 0x1d4d3a);
+      setMap(this.sleeveMat, null, 0xf2ede0);
       this.coatSkirtMesh.scale.set(1.06, 1.02, 1.06);
-      this.hatCoatGroup.visible = false;
-      this.hatBoaterGroup.visible = true;
-      this.hatCapGroup.visible = false;
-    } else {
-      // tweed_cap
-      this.torsoMat.color.setHex(0x6e5842);
-      this.skirtMat.color.setHex(0x3a4a3a);
-      this.sleeveMat.color.setHex(0x6e5842);
+      showHat('boater');
+    } else if (style === 'tweed_cap') {
+      setMap(this.torsoMat, null, 0x6e5842);
+      setMap(this.skirtMat, null, 0x3a4a3a);
+      setMap(this.sleeveMat, null, 0x6e5842);
       this.coatSkirtMesh.scale.set(0.86, 0.72, 0.86);
-      this.hatCoatGroup.visible = false;
-      this.hatBoaterGroup.visible = false;
-      this.hatCapGroup.visible = true;
+      showHat('cap');
+    } else if (style === 'fishwife_shawl') {
+      setMap(this.torsoMat, null, 0x263a63);
+      setMap(this.skirtMat, this.patternTextures.fishwife_skirt, 0xc0392b);
+      setMap(this.sleeveMat, null, 0x263a63);
+      setMap(this.capeMat, this.patternTextures.fishwife_shawl, 0x1f3a7a);
+      this.capeMesh.visible = true;
+      this.capeMesh.scale.set(1, 0.75, 1);
+      this.capeMesh.position.y = 1.1;
+      this.creelProp.visible = true;
+      this.coatSkirtMesh.scale.set(1.12, 1.0, 1.12);
+      showHat('scarf');
+    } else if (style === 'graduate_gown') {
+      setMap(this.torsoMat, null, 0x17161c);
+      setMap(this.skirtMat, null, 0x141318);
+      setMap(this.sleeveMat, null, 0x1c1b22);
+      setMap(this.capeMat, null, 0x6a1b9a);
+      // A short coloured academic hood over the shoulders
+      this.capeMesh.visible = true;
+      this.capeMesh.scale.set(0.92, 0.42, 0.92);
+      this.capeMesh.position.y = 1.2;
+      this.coatSkirtMesh.scale.set(1.08, 1.12, 1.08);
+      showHat('mortar');
+    } else {
+      // tartan_cloak
+      setMap(this.torsoMat, null, 0x24324a);
+      setMap(this.skirtMat, null, 0x1d3b2c);
+      setMap(this.sleeveMat, this.patternTextures.red_tartan, 0xa61e22);
+      setMap(this.capeMat, this.patternTextures.red_tartan, 0xa61e22);
+      this.capeMesh.visible = true;
+      this.capeMesh.scale.set(1, 1, 1);
+      this.capeMesh.position.y = 1.02;
+      this.coatSkirtMesh.scale.set(1.0, 1.0, 1.0);
+      showHat('tam');
     }
 
     // Sash texture or fallback colour
@@ -437,9 +693,14 @@ export class PlayerController {
       this.sashMat.color.setHex(0xffffff);
     } else {
       this.sashMat.map = null;
-      this.sashMat.color.setHex(
-        sash === 'wspu_tricolour' ? 0x6a1b9a : sash === 'suffragist_r_w_g' ? 0xb71c1c : 0x1b5e3c,
-      );
+      const fallback: Record<SashColor, number> = {
+        wspu_tricolour: 0x6a1b9a,
+        suffragist_r_w_g: 0xb71c1c,
+        scottish_tartan: 0x1b5e3c,
+        wfl_green_gold: 0x1b7a43,
+        gude_cause_gold: 0xe2b33c,
+      };
+      this.sashMat.color.setHex(fallback[sash] ?? 0x6a1b9a);
     }
     this.sashMat.needsUpdate = true;
   }
@@ -635,7 +896,12 @@ export class PlayerController {
 
       // Limb swing & stride bob
       if (isMoving) {
+        const prevStride = Math.floor(this.walkPhase / Math.PI);
         this.walkPhase += safeDt * (moveSpeed * 1.42);
+        if (Math.floor(this.walkPhase / Math.PI) !== prevStride && this.jumpHeight <= 0.02) {
+          this.footstepPending = true;
+          this.footstepRunning = moveSpeed > WALK_SPEED + 1;
+        }
         const swing = Math.sin(this.walkPhase) * Math.min(0.72, moveSpeed * 0.075);
         this.leftLegPivot.rotation.x = swing;
         this.rightLegPivot.rotation.x = -swing;
@@ -696,14 +962,41 @@ export class PlayerController {
       this.camPitch += (targetPitch - this.camPitch) * Math.min(1, safeDt * 2.5);
     }
 
-    const desiredDist = followTarget
-      ? CAM_VEHICLE_BASE_DIST + Math.min(3.6, Math.abs(followTarget.speed) * 0.14)
-      : CAM_FOOT_DIST + (input.sprint && isMoving ? 0.9 : 0);
+    this.camZoomScale += (this.camZoomTarget - this.camZoomScale) * Math.min(1, safeDt * 1.6);
+    const desiredDist =
+      (followTarget
+        ? CAM_VEHICLE_BASE_DIST + Math.min(3.6, Math.abs(followTarget.speed) * 0.14)
+        : CAM_FOOT_DIST + (input.sprint && isMoving ? 0.9 : 0)) * this.camZoomScale;
     this.currentCamDist += (desiredDist - this.currentCamDist) * Math.min(1, safeDt * 5.0);
 
     const lookY = followTarget ? 2.05 : 1.58 + this.jumpHeight * 0.45;
-    const horizDist = Math.cos(this.camPitch) * this.currentCamDist;
-    const vertDist = Math.sin(this.camPitch) * this.currentCamDist;
+    // Grand-march zoom also lifts the camera a little so the whole procession is visible
+    const pitch = this.camPitch + (this.camZoomScale - 1) * 0.6;
+
+    // Wall collision: march from the player towards the camera and stop short of buildings
+    const fullHoriz = Math.cos(pitch) * this.currentCamDist;
+    const dirX = -Math.sin(this.camYaw);
+    const dirZ = -Math.cos(this.camYaw);
+    let freeFrac = 1;
+    for (let i = 1; i <= CAM_COLLISION_SAMPLES; i += 1) {
+      const f = i / CAM_COLLISION_SAMPLES;
+      const sx = this.position.x + dirX * fullHoriz * f;
+      const sz = this.position.z + dirZ * fullHoriz * f;
+      if (isPointInSolidBuilding(sx, sz, CAM_COLLISION_RADIUS, 0)) {
+        freeFrac = (i - 1) / CAM_COLLISION_SAMPLES;
+        break;
+      }
+    }
+    const minFrac = Math.min(1, CAM_MIN_COLLIDED_DIST / Math.max(0.01, this.currentCamDist));
+    const collidedScale = Math.max(minFrac, freeFrac);
+    if (collidedScale < this.camCollisionScale) {
+      this.camCollisionScale = collidedScale; // snap in so walls never hide the player
+    } else {
+      this.camCollisionScale += (collidedScale - this.camCollisionScale) * Math.min(1, safeDt * 2.2);
+    }
+    const effDist = this.currentCamDist * this.camCollisionScale;
+    const horizDist = Math.cos(pitch) * effDist;
+    const vertDist = Math.sin(pitch) * effDist + (1 - this.camCollisionScale) * 1.2;
 
     const targetCamX = clamp(
       this.position.x - Math.sin(this.camYaw) * horizDist,
@@ -722,7 +1015,7 @@ export class PlayerController {
       this.currentCamPos.copy(this.desiredCamPos);
       this.camInitialized = true;
     } else {
-      const camAlpha = 1 - Math.exp(-8.5 * safeDt);
+      const camAlpha = 1 - Math.exp(-(this.camCollisionScale < 0.98 ? 16 : 8.5) * safeDt);
       this.currentCamPos.lerp(this.desiredCamPos, camAlpha);
       if (this.currentCamPos.y < CAM_MIN_GROUND_Y) {
         this.currentCamPos.y = CAM_MIN_GROUND_Y;
@@ -797,7 +1090,12 @@ export class PlayerController {
     }
 
     if (isMoving) {
+      const prevStride = Math.floor(this.walkPhase / Math.PI);
       this.walkPhase += safeDt * (moveSpeed * 1.45);
+      if (Math.floor(this.walkPhase / Math.PI) !== prevStride) {
+        this.footstepPending = true;
+        this.footstepRunning = moveSpeed > WALK_SPEED;
+      }
       const swing = Math.sin(this.walkPhase) * Math.min(0.65, moveSpeed * 0.08);
       this.leftLegPivot.rotation.x = swing;
       this.rightLegPivot.rotation.x = -swing;
@@ -879,6 +1177,18 @@ export class PlayerController {
     );
     camera.position.copy(this.currentCamPos);
     camera.lookAt(this.lookTarget);
+  }
+
+  /** True once per stride when a foot lands (on foot only). */
+  consumeFootstep(): { step: boolean; running: boolean } {
+    const step = this.footstepPending;
+    this.footstepPending = false;
+    return { step, running: this.footstepRunning };
+  }
+
+  /** Pull the chase camera back (e.g. 1.6 for the Grand March procession). */
+  setCameraZoom(scale: number): void {
+    this.camZoomTarget = Number.isFinite(scale) ? clamp(scale, 0.8, 2.2) : 1;
   }
 
   private syncMeshTransform(): void {

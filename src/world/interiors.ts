@@ -277,7 +277,7 @@ function createWilliamsWallFrameTexture(): THREE.CanvasTexture {
       drawFrame(img);
       tex.needsUpdate = true;
     };
-    img.src = './assets/art/portrait_mr_williams.png';
+    img.src = './assets/art/portrait_mr_williams.webp';
   }
   return tex;
 }

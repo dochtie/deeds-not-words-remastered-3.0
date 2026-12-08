@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { attachGroupOutlines, attachInstancedOutline } from '../outline';
 import type {
   AlertStars,
   SfxName,
@@ -741,6 +742,11 @@ export class VehicleManager {
     this.ambientCabInst.frustumCulled = false;
     this.root.add(this.ambientCabInst);
 
+    // v2.2 ink outlines on the big vehicle bodies (bicycles stay outline-free: too thin)
+    attachInstancedOutline(this.tramBodyInst, 0.045);
+    attachInstancedOutline(this.ambientCabInst, 0.04);
+    if (this.motorcarBodyInst) attachInstancedOutline(this.motorcarBodyInst, 0.04);
+
     const cabStarts: { waypoints: readonly Vec2[]; idx: number; frac: number; maxSpeed: number }[] = [
       { waypoints: AMBIENT_CAB_LOOP_A, idx: 0, frac: 0.15, maxSpeed: 9.6 },
       { waypoints: AMBIENT_CAB_LOOP_A, idx: 1, frac: 0.45, maxSpeed: 10.4 },
@@ -1410,7 +1416,9 @@ export class VehicleManager {
       part(0.74, 0.08, 0.84, 0.42, 2.72, -1.05, TWINE),
       part(0.76, 0.08, 0.8, 0.0, 2.7, -0.15, TWINE),
     ]);
-    group.add(new THREE.Mesh(bodyMerged, vertexColorMat));
+    const vanBody = new THREE.Mesh(bodyMerged, vertexColorMat);
+    group.add(vanBody);
+    attachGroupOutlines(vanBody, 0.04);
 
     // "VOTES FOR WOMEN" side panel board (1 draw call)
     const sideSign = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.82, 2.42), bannerMat);

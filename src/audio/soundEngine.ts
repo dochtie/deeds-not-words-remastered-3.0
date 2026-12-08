@@ -1,6 +1,10 @@
 import type { RadioStation, SfxName } from '../types/game';
 
+import { EnvironmentAmbience, type EnvironmentSnapshot } from './environmentAmbience';
+import { playInteractionSfx } from './interactionSfx';
+
 export type { RadioStation, SfxName };
+export type { EnvironmentSnapshot };
 
 const LOOKAHEAD_MS = 50;
 const SCHEDULE_AHEAD_SEC = 0.12;
@@ -449,6 +453,7 @@ export class SoundEngine {
   private nextNoteTime = 0;
   private stepIndex = 0;
   private ambienceNodes: AmbienceNodes | null = null;
+  private environment: EnvironmentAmbience | null = null;
 
   /**
    * Lazily initializes or resumes the Web Audio API context.
@@ -564,6 +569,7 @@ export class SoundEngine {
     if (this.paused) {
       this.stopScheduler();
       this.stopAmbienceBed();
+      this.environment?.stop();
       setParamSmooth(this.musicGain.gain, 0, now, 0.01);
     } else {
       setParamSmooth(this.musicGain.gain, MUSIC_VOLUME, now, 0.02);
@@ -574,7 +580,7 @@ export class SoundEngine {
   }
 
   /**
-   * Plays one of the 12 procedural Edwardian Web Audio sound effects.
+   * Plays one of the procedural Edwardian Web Audio sound effects.
    */
   public playSfx(name: SfxName): void {
     if (this.disposed || this.muted || !this.ctx || !this.sfxGain) return;
@@ -629,11 +635,55 @@ export class SoundEngine {
       case 'disguise_swap':
         this.synthDisguiseSwap(ctx, dest, now);
         break;
+      case 'ui_click':
+      case 'page_turn':
+      case 'quiz_correct':
+      case 'quiz_wrong':
+      case 'stamp':
+      case 'unlock_fanfare':
+      case 'citizen_hooray':
+      case 'door_open':
+      case 'rope_pull':
+      case 'typewriter_key':
+      case 'pen_scratch':
+      case 'clock_chime':
+        playInteractionSfx(name, ctx, dest, this.whiteNoiseBuffer, now);
+        break;
       default: {
         const _exhaustive: never = name;
         void _exhaustive;
       }
     }
+  }
+
+  /**
+   * Drives the always-on environmental soundscape (wind, street murmur, crowds, birds,
+   * gulls, horses, bells, indoor room tones and vehicle engines). Called once per frame
+   * from the game loop; it runs on the frame clock, so it never adds a timer of its own.
+   */
+  public updateEnvironment(dt: number, snapshot: EnvironmentSnapshot): void {
+    if (this.disposed || this.paused || !this.ctx || !this.masterGain) return;
+    if (!this.environment) {
+      try {
+        this.environment = new EnvironmentAmbience(
+          this.ctx,
+          this.masterGain,
+          this.whiteNoiseBuffer,
+          this.brownNoiseBuffer,
+        );
+      } catch {
+        this.environment = null;
+        return;
+      }
+    }
+    // Skip one-shot events while muted (saves CPU); the beds stay silent via masterGain.
+    this.environment.update(dt, snapshot, !this.muted && this.ctx.state === 'running');
+  }
+
+  /** A single footstep (called by the game loop at each stride). */
+  public footstep(indoor: boolean, running: boolean): void {
+    if (this.disposed || this.paused || this.muted || !this.environment) return;
+    this.environment.footstep(indoor, running);
   }
 
   /**
@@ -645,6 +695,8 @@ export class SoundEngine {
 
     this.stopScheduler();
     this.stopAmbienceBed();
+    this.environment?.dispose();
+    this.environment = null;
 
     safeDisconnect(this.musicGain);
     safeDisconnect(this.sfxGain);

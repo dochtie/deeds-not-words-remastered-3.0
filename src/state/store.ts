@@ -4,6 +4,7 @@ import type {
   CampaignProfile,
   DistrictId,
   GameState,
+  GraphicsQuality,
   MissionDef,
   MissionId,
   MissionSlot,
@@ -42,13 +43,30 @@ const VALID_SASH_COLORS: ReadonlySet<SashColor> = new Set([
   'wspu_tricolour',
   'suffragist_r_w_g',
   'scottish_tartan',
+  'wfl_green_gold',
+  'gude_cause_gold',
 ]);
 
 const VALID_OUTFIT_STYLES: ReadonlySet<OutfitStyle> = new Set([
   'coat_hat',
   'blouse_boater',
   'tweed_cap',
+  'fishwife_shawl',
+  'graduate_gown',
+  'tartan_cloak',
 ]);
+
+const VALID_GRAPHICS_QUALITY: ReadonlySet<GraphicsQuality> = new Set(['auto', 'smooth', 'sharp']);
+
+/** Keeps a pupil's typed first name short, printable and free of markup. */
+export function sanitizePupilName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[^A-Za-z\u00C0-\u024F' -]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 20);
+}
 
 const VALID_TOUCH_MODES: ReadonlySet<AccessibilitySettings['touchControls']> = new Set([
   'auto',
@@ -110,7 +128,13 @@ function createDefaultPersistedSave(): PersistedSaveV1 {
       touchControls: 'auto',
       noArrestMode: false,
       freeRoamMode: false,
+      graphicsQuality: 'auto',
+      vignette: true,
     },
+    pupilName: '',
+    quizAnswers: {},
+    choiceReasons: {},
+    seenUnlocks: [],
   };
 }
 
@@ -137,6 +161,10 @@ function createDefaultGameState(saved?: PersistedSaveV1): GameState {
     brokenWindows: [...(base.brokenWindows ?? [])],
     windowSmashingUnlocked: Boolean(base.windowSmashingUnlocked),
     accessibility: { ...base.accessibility },
+    pupilName: base.pupilName ?? '',
+    quizAnswers: { ...(base.quizAnswers ?? {}) },
+    choiceReasons: { ...(base.choiceReasons ?? {}) },
+    seenUnlocks: [...(base.seenUnlocks ?? [])],
     screen: 'title',
     activeMissionId: null,
     activeStepIndex: 0,
@@ -163,6 +191,9 @@ function freezeGameState(state: GameState): Readonly<GameState> {
   if (state.brokenWindows) {
     Object.freeze(state.brokenWindows);
   }
+  if (state.quizAnswers) Object.freeze(state.quizAnswers);
+  if (state.choiceReasons) Object.freeze(state.choiceReasons);
+  if (state.seenUnlocks) Object.freeze(state.seenUnlocks);
   return Object.freeze(state);
 }
 
@@ -332,7 +363,40 @@ function parsePersistedSave(raw: string | null): PersistedSaveV1 | null {
       typeof rawAcc.freeRoamMode === 'boolean'
         ? rawAcc.freeRoamMode
         : defaults.accessibility.freeRoamMode,
+    graphicsQuality: VALID_GRAPHICS_QUALITY.has(rawAcc.graphicsQuality as GraphicsQuality)
+      ? (rawAcc.graphicsQuality as GraphicsQuality)
+      : 'auto',
+    vignette: typeof rawAcc.vignette === 'boolean' ? rawAcc.vignette : true,
   };
+
+  // v2.2 learning additions (all optional)
+  const pupilName = sanitizePupilName(obj.pupilName);
+  const quizAnswers: Partial<Record<MissionId, boolean>> = {};
+  if (obj.quizAnswers && typeof obj.quizAnswers === 'object' && !Array.isArray(obj.quizAnswers)) {
+    for (const [k, v] of Object.entries(obj.quizAnswers as Record<string, unknown>)) {
+      if (VALID_MISSION_IDS.has(k as MissionId) && typeof v === 'boolean') {
+        quizAnswers[k as MissionId] = v;
+      }
+    }
+  }
+  const choiceReasons: Partial<Record<2 | 4 | 6, string>> = {};
+  if (obj.choiceReasons && typeof obj.choiceReasons === 'object' && !Array.isArray(obj.choiceReasons)) {
+    const rawReasons = obj.choiceReasons as Record<string, unknown>;
+    for (const slot of [2, 4, 6] as const) {
+      const val = rawReasons[String(slot)];
+      if (typeof val === 'string' && val.length > 0 && val.length <= 200) {
+        choiceReasons[slot] = val;
+      }
+    }
+  }
+  const seenUnlocks: string[] = [];
+  if (Array.isArray(obj.seenUnlocks)) {
+    for (const item of obj.seenUnlocks) {
+      if (typeof item === 'string' && item.length <= 40 && !seenUnlocks.includes(item)) {
+        seenUnlocks.push(item);
+      }
+    }
+  }
 
   return {
     version: 1,
@@ -348,6 +412,10 @@ function parsePersistedSave(raw: string | null): PersistedSaveV1 | null {
     brokenWindows,
     windowSmashingUnlocked,
     accessibility,
+    pupilName,
+    quizAnswers,
+    choiceReasons,
+    seenUnlocks,
   };
 }
 
@@ -417,6 +485,10 @@ export class GameStore {
       brokenWindows: [...(this.state.brokenWindows ?? [])],
       windowSmashingUnlocked: Boolean(this.state.windowSmashingUnlocked),
       accessibility: { ...this.state.accessibility },
+      pupilName: this.state.pupilName ?? '',
+      quizAnswers: { ...(this.state.quizAnswers ?? {}) },
+      choiceReasons: { ...(this.state.choiceReasons ?? {}) },
+      seenUnlocks: [...(this.state.seenUnlocks ?? [])],
     };
     try {
       this.storage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
@@ -721,6 +793,11 @@ export class GameStore {
         typeof patch.noArrestMode === 'boolean' ? patch.noArrestMode : prev.noArrestMode,
       freeRoamMode:
         typeof patch.freeRoamMode === 'boolean' ? patch.freeRoamMode : prev.freeRoamMode,
+      graphicsQuality:
+        patch.graphicsQuality !== undefined && VALID_GRAPHICS_QUALITY.has(patch.graphicsQuality)
+          ? patch.graphicsQuality
+          : (prev.graphicsQuality ?? 'auto'),
+      vignette: typeof patch.vignette === 'boolean' ? patch.vignette : (prev.vignette ?? true),
     };
 
     if (
@@ -729,7 +806,9 @@ export class GameStore {
       next.muted === prev.muted &&
       next.touchControls === prev.touchControls &&
       next.noArrestMode === prev.noArrestMode &&
-      next.freeRoamMode === prev.freeRoamMode
+      next.freeRoamMode === prev.freeRoamMode &&
+      next.graphicsQuality === (prev.graphicsQuality ?? 'auto') &&
+      next.vignette === (prev.vignette ?? true)
     ) {
       return;
     }
@@ -829,6 +908,48 @@ export class GameStore {
       return 'suffragette';
     }
     return 'balanced';
+  }
+
+  /** Pupil's first name for the certificate and progress code (kept on this device only). */
+  setPupilName(name: string): void {
+    const clean = sanitizePupilName(name);
+    if (clean === (this.state.pupilName ?? '')) return;
+    this.setState({ ...this.state, pupilName: clean });
+    this.persist();
+    this.notify();
+  }
+
+  /** Records only the FIRST answer to each post-mission question, so retries never change the score. */
+  recordQuizAnswer(missionId: MissionId, correct: boolean): boolean {
+    if (!VALID_MISSION_IDS.has(missionId)) return false;
+    const prev = this.state.quizAnswers ?? {};
+    if (typeof prev[missionId] === 'boolean') return false;
+    this.setState({ ...this.state, quizAnswers: { ...prev, [missionId]: Boolean(correct) } });
+    this.persist();
+    this.notify();
+    return true;
+  }
+
+  setChoiceReason(slot: 2 | 4 | 6, reason: string): void {
+    if (slot !== 2 && slot !== 4 && slot !== 6) return;
+    const text = typeof reason === 'string' ? reason.slice(0, 200) : '';
+    if (!text) return;
+    this.setState({
+      ...this.state,
+      choiceReasons: { ...(this.state.choiceReasons ?? {}), [slot]: text },
+    });
+    this.persist();
+    this.notify();
+  }
+
+  /** Returns true the first time an unlock id is marked as announced. */
+  markUnlockSeen(id: string): boolean {
+    const seen = this.state.seenUnlocks ?? [];
+    if (seen.includes(id)) return false;
+    this.setState({ ...this.state, seenUnlocks: [...seen, id] });
+    this.persist();
+    this.notify();
+    return true;
   }
 
   resetSave(): void {

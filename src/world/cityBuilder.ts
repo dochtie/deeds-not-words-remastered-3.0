@@ -20,6 +20,12 @@ export interface BuiltCity {
   setAlertBarricades(alertStars: AlertStars): void;
   setAtmosphere(mode: AtmosphereMode, scene?: THREE.Scene): void;
   syncBrokenWindows(brokenIds: ReadonlySet<string>): void;
+  /** 0..9 completed mission slots: more WSPU bunting appears across the city as the campaign grows. */
+  setCelebrationLevel(completedSlots: number): void;
+  /** Keeps the sky dome and sun centred on the camera so they are always inside the far plane. */
+  followCamera(cameraPos: THREE.Vector3): void;
+  /** Current fog / horizon colour (for restoring fog after indoor rooms). */
+  getFogColor(): THREE.Color;
   update(dt: number): void;
   dispose(): void;
 }
@@ -132,26 +138,72 @@ function transformedCone(
   return geo;
 }
 
+/** v2.2 sky palettes — the fog colour equals the horizon so distant streets melt into the sky. */
+interface SkyPalette {
+  zenith: string;
+  upper: string;
+  lower: string;
+  horizon: string;
+  glow: string;
+  fog: string;
+}
+
+const SKY_PALETTES: Record<AtmosphereMode, SkyPalette> = {
+  golden_hour: {
+    zenith: '#4b70aa',
+    upper: '#8ea9cb',
+    lower: '#e6cfae',
+    horizon: '#f0d7ad',
+    glow: '#ffc26e',
+    fog: '#ead3ad',
+  },
+  twilight: {
+    zenith: '#0e1230',
+    upper: '#2c2b5c',
+    lower: '#6d4a72',
+    horizon: '#4c3a5e',
+    glow: '#ff9466',
+    fog: '#463858',
+  },
+};
+
+const SKY_RADIUS = 300;
+/** Direction the low evening sun is seen in (also drives the warm key light). */
+const SUN_DIR = new THREE.Vector3(-0.72, 0.2, -0.5).normalize();
+
 function paintSkyDomeColors(geo: THREE.BufferGeometry, mode: AtmosphereMode): void {
   const pos = geo.getAttribute('position');
   let attr = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
   const colors = attr ? (attr.array as Float32Array) : new Float32Array(pos.count * 3);
+  const pal = SKY_PALETTES[mode];
 
-  const horizonColor = new THREE.Color(mode === 'twilight' ? '#c86f58' : '#f4c17a');
-  const midColor = new THREE.Color(mode === 'twilight' ? '#43356b' : '#d98d66');
-  const zenithColor = new THREE.Color(mode === 'twilight' ? '#131632' : '#476594');
-  const groundColor = new THREE.Color(mode === 'twilight' ? '#2c253d' : '#a48a6b');
+  const zenith = new THREE.Color(pal.zenith);
+  const upper = new THREE.Color(pal.upper);
+  const lower = new THREE.Color(pal.lower);
+  const horizon = new THREE.Color(pal.horizon);
+  const fog = new THREE.Color(pal.fog);
+  const glow = new THREE.Color(pal.glow);
   const tmp = new THREE.Color();
+  const sunXZ = new THREE.Vector2(SUN_DIR.x, SUN_DIR.z).normalize();
 
   for (let i = 0; i < pos.count; i += 1) {
-    const ny = pos.getY(i) / 520;
-    if (ny < 0) {
-      tmp.copy(horizonColor).lerp(groundColor, Math.min(1, -ny * 3));
-    } else if (ny < 0.28) {
-      tmp.copy(horizonColor).lerp(midColor, ny / 0.28);
+    const x = pos.getX(i) / SKY_RADIUS;
+    const y = pos.getY(i) / SKY_RADIUS;
+    const z = pos.getZ(i) / SKY_RADIUS;
+    if (y < 0) {
+      tmp.copy(fog);
+    } else if (y < 0.1) {
+      tmp.copy(horizon).lerp(lower, y / 0.1);
+    } else if (y < 0.38) {
+      tmp.copy(lower).lerp(upper, (y - 0.1) / 0.28);
     } else {
-      tmp.copy(midColor).lerp(zenithColor, Math.min(1, (ny - 0.28) / 0.55));
+      tmp.copy(upper).lerp(zenith, Math.min(1, (y - 0.38) / 0.5));
     }
+    // Warm glow around the setting sun, strongest near the horizon
+    const h = Math.hypot(x, z) || 1;
+    const facing = Math.max(0, (x / h) * sunXZ.x + (z / h) * sunXZ.y);
+    const glowAmt = Math.pow(facing, 3) * Math.exp(-Math.max(0, y) * 3.2) * (mode === 'twilight' ? 0.75 : 0.65);
+    if (y > -0.02) tmp.lerp(glow, glowAmt);
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
@@ -166,7 +218,7 @@ function paintSkyDomeColors(geo: THREE.BufferGeometry, mode: AtmosphereMode): vo
 }
 
 function createSkyDome(): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.Material } {
-  const geo = new THREE.SphereGeometry(520, 20, 12);
+  const geo = new THREE.SphereGeometry(SKY_RADIUS, 36, 18);
   paintSkyDomeColors(geo, 'golden_hour');
 
   const mat = new THREE.MeshBasicMaterial({
@@ -177,8 +229,58 @@ function createSkyDome(): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: TH
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'edwardian_golden_sky';
+  mesh.renderOrder = -10;
+  mesh.frustumCulled = false;
   return { mesh, geo, mat };
 }
+
+function createSunTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,250,225,1)');
+  g.addColorStop(0.16, 'rgba(255,236,170,1)');
+  g.addColorStop(0.24, 'rgba(255,205,120,0.55)');
+  g.addColorStop(0.55, 'rgba(255,170,90,0.14)');
+  g.addColorStop(1, 'rgba(255,150,80,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Vertical dark-to-clear gradient used for the ambient-occlusion band at the foot of walls. */
+function createWallBaseShadeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createLinearGradient(0, 64, 0, 0);
+  g.addColorStop(0, 'rgba(255,255,255,0.62)');
+  g.addColorStop(0.35, 'rgba(255,255,255,0.22)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 4, 64);
+  const tex = new THREE.CanvasTexture(c);
+  return tex;
+}
+
+/** Each district gets its own stone colour so pupils can tell where they are at a glance. */
+const DISTRICT_STONE_TINT: Record<string, string> = {
+  princes_parade: '#fff0d6', // honey sandstone of the New Town
+  fleet_press: '#d8cdc6', // soot from the printing works
+  wspu_hq: '#fbeee8', // cream terraces with a lilac hint
+  market_square: '#ffe6cf', // warm busy market
+  royal_mile: '#c9c3bb', // grey Old Town stone
+  parliament_square: '#fff8ec', // pale grand civic stone
+};
 
 function createSignAtlasTexture(labels: readonly { title: string; subtitle: string; accent: string }[]): THREE.CanvasTexture {
   const width = 512;
@@ -413,13 +515,33 @@ export function buildEdwardianCity(
   trackMat(sky.mat);
   root.add(sky.mesh);
 
-  const hemiLight = new THREE.HemisphereLight('#ffe7c2', '#5b4e43', 0.95);
+  // Warm key light from the low sun + cool sky fill = painterly warm/cool contrast
+  const hemiLight = new THREE.HemisphereLight('#c3d0ea', '#6e5a47', 0.9);
   hemiLight.position.set(0, 120, 0);
   root.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight('#ffd38c', 1.15);
-  sunLight.position.set(-160, 180, -110);
+  const sunLight = new THREE.DirectionalLight('#ffcf8c', 1.45);
+  sunLight.position.set(-190, 150, -130);
   root.add(sunLight);
+
+  // Glowing low sun disc that follows the camera with the sky dome
+  const sunTex = createSunTexture();
+  if (sunTex) trackTex(sunTex);
+  const sunMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: sunTex,
+      color: '#ffffff',
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  const sunDisc = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(90, 90)), sunMat);
+  sunDisc.name = 'low_evening_sun';
+  sunDisc.renderOrder = -9;
+  sunDisc.frustumCulled = false;
+  root.add(sunDisc);
 
   // Drifting Low-Poly Edwardian Sky Clouds (1 InstancedMesh = +1 draw call)
   const cloudParts = [
@@ -431,8 +553,10 @@ export function buildEdwardianCity(
   cloudParts.forEach((g) => g.dispose());
   const cloudMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: '#fff3df',
+      color: '#fff0dc',
       fog: false,
+      transparent: true,
+      opacity: 0.92,
     }),
   );
   const cloudCount = 16;
@@ -637,6 +761,7 @@ export function buildEdwardianCity(
 
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
+  const districtTint = new THREE.Color();
 
   function addBuildingInstances(
     list: readonly AABB2D[],
@@ -656,6 +781,8 @@ export function buildEdwardianCity(
       dummy.updateMatrix();
       inst.setMatrixAt(i, dummy.matrix);
       tint.set(tints[i % tints.length]);
+      districtTint.set(DISTRICT_STONE_TINT[b.district] ?? '#ffffff');
+      tint.multiply(districtTint);
       inst.setColorAt(i, tint);
     });
     inst.instanceMatrix.needsUpdate = true;
@@ -710,6 +837,35 @@ export function buildEdwardianCity(
   });
   contactShadowInst.instanceMatrix.needsUpdate = true;
   root.add(contactShadowInst);
+
+  // v2.2 Fake ambient occlusion: a soft dark band at the foot of every wall (1 draw call)
+  const wallShadeTex = createWallBaseShadeTexture();
+  if (wallShadeTex) trackTex(wallShadeTex);
+  const wallBandGeo = trackGeo(new THREE.CylinderGeometry(Math.SQRT1_2, Math.SQRT1_2, 1, 4, 1, true));
+  wallBandGeo.rotateY(Math.PI / 4);
+  const wallBandMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#1d140f',
+      alphaMap: wallShadeTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: wallShadeTex ? 1 : 0.25,
+    }),
+  );
+  const wallBandInst = new THREE.InstancedMesh(wallBandGeo, wallBandMat, layout.buildings.length);
+  wallBandInst.name = 'wall_base_ao_band';
+  layout.buildings.forEach((b, i) => {
+    const w = b.maxX - b.minX + 0.08;
+    const d = b.maxZ - b.minZ + 0.08;
+    const bandH = 2.6;
+    dummy.position.set((b.minX + b.maxX) / 2, bandH / 2 + 0.01, (b.minZ + b.maxZ) / 2);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(w, bandH, d);
+    dummy.updateMatrix();
+    wallBandInst.setMatrixAt(i, dummy.matrix);
+  });
+  wallBandInst.instanceMatrix.needsUpdate = true;
+  root.add(wallBandInst);
 
   // --- 6. Iconic Architectural Flourishes for All 8 Landmarks (Merged by Material) ---
   const stoneTrimGeos: THREE.BufferGeometry[] = [];
@@ -1468,7 +1624,28 @@ export function buildEdwardianCity(
     { x: -150, y: 9.2, z: 0, span: 24, rotY: Math.PI / 2 },    // Central Ave WSPU
     { x: 148, y: 9.4, z: 0, span: 24, rotY: Math.PI / 2 },     // Market Square Central
     { x: 0, y: 9.6, z: 145, span: 24, rotY: 0 },               // Meridian Ave into Parliament/Royal Mile
+    // v2.2 Celebration bunting: two more strings appear for every mission slot completed
+    { x: -250, y: 9.2, z: -200, span: 24, rotY: Math.PI / 2 },
+    { x: 55, y: 9.2, z: -200, span: 24, rotY: Math.PI / 2 },
+    { x: -55, y: 9.3, z: 0, span: 24, rotY: Math.PI / 2 },
+    { x: 55, y: 9.3, z: 0, span: 24, rotY: Math.PI / 2 },
+    { x: 0, y: 9.4, z: -150, span: 24, rotY: 0 },
+    { x: -200, y: 9.2, z: -150, span: 24, rotY: 0 },
+    { x: -200, y: 9.2, z: 55, span: 24, rotY: 0 },
+    { x: 200, y: 9.4, z: 55, span: 24, rotY: 0 },
+    { x: 0, y: 9.4, z: -55, span: 24, rotY: 0 },
+    { x: 0, y: 9.4, z: 55, span: 24, rotY: 0 },
+    { x: 245, y: 9.4, z: 0, span: 24, rotY: Math.PI / 2 },
+    { x: 245, y: 9.4, z: -200, span: 24, rotY: Math.PI / 2 },
+    { x: 200, y: 9.4, z: -150, span: 24, rotY: 0 },
+    { x: -200, y: 9.2, z: 150, span: 24, rotY: 0 },
+    { x: -150, y: 9.4, z: 200, span: 24, rotY: Math.PI / 2 },
+    { x: 55, y: 9.4, z: 200, span: 24, rotY: Math.PI / 2 },
+    { x: 148, y: 9.6, z: 200, span: 24, rotY: Math.PI / 2 },
+    { x: 200, y: 9.6, z: 150, span: 24, rotY: 0 },
   ];
+  const BASE_BUNTING_COUNT = 6;
+  let visibleBunting = BASE_BUNTING_COUNT;
   const buntingGeo = trackGeo(new THREE.PlaneGeometry(24, 1.65));
   const buntingMat = trackMat(
     new THREE.MeshLambertMaterial({
@@ -1593,6 +1770,7 @@ export function buildEdwardianCity(
 
   let lastBarricadeAlert: AlertStars | -1 = -1;
   let currentAtmosphere: AtmosphereMode = 'golden_hour';
+  const fogColor = new THREE.Color(SKY_PALETTES.golden_hour.fog);
   let swayTime = 0;
 
   return {
@@ -1622,52 +1800,73 @@ export function buildEdwardianCity(
       barricadeLegsInst.instanceMatrix.needsUpdate = true;
     },
     setAtmosphere(mode: AtmosphereMode, scene?: THREE.Scene) {
+      const pal = SKY_PALETTES[mode];
+      if (scene) {
+        // Always (re)apply: fog is recreated after leaving indoor rooms
+        if (scene.background instanceof THREE.Color) {
+          scene.background.set(pal.fog);
+        } else {
+          scene.background = new THREE.Color(pal.fog);
+        }
+        if (scene.fog instanceof THREE.Fog) {
+          scene.fog.color.set(pal.fog);
+        }
+      }
+      fogColor.set(pal.fog);
       if (mode === currentAtmosphere) return;
       currentAtmosphere = mode;
       paintSkyDomeColors(sky.geo, mode);
       if (mode === 'twilight') {
-        hemiLight.color.set('#7a84c8');
+        hemiLight.color.set('#6f7cc4');
         hemiLight.groundColor.set('#2a2335');
         hemiLight.intensity = 0.72;
-        sunLight.color.set('#e88a68');
-        sunLight.intensity = 0.65;
+        sunLight.color.set('#ff9a6e');
+        sunLight.intensity = 0.62;
         cloudMat.color.set('#5e5582');
+        sunMat.color.set('#ff9c7a');
+        sunDisc.scale.setScalar(0.8);
         if (lampHalosMesh) lampHalosMesh.visible = true;
         if (lampHaloMat) {
           lampHaloMat.opacity = 0.36;
           lampHaloMat.color.set('#ffcf5e');
         }
-        if (scene) {
-          if (scene.background instanceof THREE.Color) {
-            scene.background.set('#22223f');
-          }
-          if (scene.fog instanceof THREE.Fog) {
-            scene.fog.color.set('#2b294a');
-          }
-        }
       } else {
-        hemiLight.color.set('#ffe7c2');
-        hemiLight.groundColor.set('#5b4e43');
-        hemiLight.intensity = 0.95;
-        sunLight.color.set('#ffd38c');
-        sunLight.intensity = 1.15;
-        cloudMat.color.set('#fff3df');
+        hemiLight.color.set('#c3d0ea');
+        hemiLight.groundColor.set('#6e5a47');
+        hemiLight.intensity = 0.9;
+        sunLight.color.set('#ffcf8c');
+        sunLight.intensity = 1.45;
+        cloudMat.color.set('#fff0dc');
+        sunMat.color.set('#ffffff');
+        sunDisc.scale.setScalar(1);
         if (lampHalosMesh) lampHalosMesh.visible = false;
-        if (scene) {
-          if (scene.background instanceof THREE.Color) {
-            scene.background.set('#d8b891');
-          }
-          if (scene.fog instanceof THREE.Fog) {
-            scene.fog.color.set('#d8b891');
-          }
-        }
       }
+    },
+    setCelebrationLevel(completedSlots: number) {
+      const n = Math.max(0, Math.min(9, Math.floor(completedSlots)));
+      visibleBunting = Math.min(buntingRefs.length, BASE_BUNTING_COUNT + n * 2);
+    },
+    followCamera(cameraPos: THREE.Vector3) {
+      sky.mesh.position.copy(cameraPos);
+      sunDisc.position.set(
+        cameraPos.x + SUN_DIR.x * (SKY_RADIUS - 20),
+        cameraPos.y + SUN_DIR.y * (SKY_RADIUS - 20),
+        cameraPos.z + SUN_DIR.z * (SKY_RADIUS - 20),
+      );
+      sunDisc.lookAt(cameraPos);
+    },
+    getFogColor() {
+      return fogColor;
     },
     syncBrokenWindows,
     update(dt: number) {
       const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
       swayTime += safeDt;
       for (let i = 0; i < buntingRefs.length; i += 1) {
+        if (i >= visibleBunting) {
+          buntingInst.setMatrixAt(i, barricadeZeroMatrix);
+          continue;
+        }
         const ref = buntingRefs[i];
         buntingDummy.position.set(ref.x, ref.y, ref.z);
         buntingDummy.rotation.set(

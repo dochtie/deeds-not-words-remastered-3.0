@@ -32,10 +32,28 @@ export type ScreenMode =
   | 'newspaper'
   | 'scrapbook'
   | 'report'
-  | 'pause';
+  | 'pause'
+  | 'quiz'
+  | 'postcard'
+  | 'reason'
+  | 'certificate';
 
-export type SashColor = 'wspu_tricolour' | 'suffragist_r_w_g' | 'scottish_tartan';
-export type OutfitStyle = 'coat_hat' | 'blouse_boater' | 'tweed_cap';
+export type SashColor =
+  | 'wspu_tricolour'
+  | 'suffragist_r_w_g'
+  | 'scottish_tartan'
+  | 'wfl_green_gold' // Unlockable: Women's Freedom League (green, white & gold)
+  | 'gude_cause_gold'; // Unlockable: all 12 History Postcards
+export type OutfitStyle =
+  | 'coat_hat'
+  | 'blouse_boater'
+  | 'tweed_cap'
+  | 'fishwife_shawl' // Unlockable: Musselburgh fishwife (Gude Cause 1909)
+  | 'graduate_gown' // Unlockable: University graduates' contingent
+  | 'tartan_cloak'; // Unlockable: 6 History Postcards
+
+/** Teacher-selectable renderer quality: Auto adapts resolution to keep play smooth. */
+export type GraphicsQuality = 'auto' | 'smooth' | 'sharp';
 
 export interface PlayerCustomization {
   sashColor: SashColor;
@@ -49,6 +67,8 @@ export interface AccessibilitySettings {
   touchControls: 'auto' | 'on' | 'off';
   noArrestMode: boolean; // Teacher ASN / Explorer mode
   freeRoamMode: boolean; // Teacher Free-Roam toggle
+  graphicsQuality?: GraphicsQuality; // Teacher Tools: Auto / Smooth / Sharp
+  vignette?: boolean; // Soft darkened screen edges (v2.2, default on)
 }
 
 export type MissionId =
@@ -158,6 +178,11 @@ export interface PersistedSaveV1 {
   brokenWindows?: string[];
   windowSmashingUnlocked?: boolean;
   accessibility: AccessibilitySettings;
+  // v2.2 learning additions (optional so older saves and older game versions stay compatible)
+  pupilName?: string; // First name typed by the pupil (stays on this Chromebook only)
+  quizAnswers?: Partial<Record<MissionId, boolean>>; // First answer to each post-mission question
+  choiceReasons?: Partial<Record<2 | 4 | 6, string>>; // Why the pupil chose a path
+  seenUnlocks?: string[]; // Outfit/sash unlocks already announced
 }
 
 export interface GameState extends PersistedSaveV1 {
@@ -190,7 +215,20 @@ export type SfxName =
   | 'chant'
   | 'glass_shatter'
   | 'chalk_scrape'
-  | 'disguise_swap';
+  | 'disguise_swap'
+  // v2.2 interaction sounds
+  | 'ui_click'
+  | 'page_turn'
+  | 'quiz_correct'
+  | 'quiz_wrong'
+  | 'stamp'
+  | 'unlock_fanfare'
+  | 'citizen_hooray'
+  | 'door_open'
+  | 'rope_pull'
+  | 'typewriter_key'
+  | 'pen_scratch'
+  | 'clock_chime';
 
 export interface DirectorContext {
   playerPos: Vec2;

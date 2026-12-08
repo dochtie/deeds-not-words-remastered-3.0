@@ -18,6 +18,18 @@ const ALL_SFX: readonly SfxName[] = [
   'glass_shatter',
   'chalk_scrape',
   'disguise_swap',
+  'ui_click',
+  'page_turn',
+  'quiz_correct',
+  'quiz_wrong',
+  'stamp',
+  'unlock_fanfare',
+  'citizen_hooray',
+  'door_open',
+  'rope_pull',
+  'typewriter_key',
+  'pen_scratch',
+  'clock_chime',
 ];
 
 const ALL_STATIONS: readonly RadioStation[] = [
@@ -476,7 +488,7 @@ describe('SoundEngine — Lazy Unlock, Radio Stations, Classroom Mute, SFX & Lif
     engine.dispose();
   });
 
-  it('synthesizes audio nodes cleanly for all 12 procedural SFX', () => {
+  it('synthesizes audio nodes cleanly for every procedural SFX', () => {
     const engine = new SoundEngine();
     engine.setStation('off');
     engine.unlock();
@@ -514,6 +526,54 @@ describe('SoundEngine — Lazy Unlock, Radio Stations, Classroom Mute, SFX & Lif
     expect(freqOps.length).toBeGreaterThanOrEqual(2);
     expect(freqOps[0].value!).toBeGreaterThan(400); // AHOOGA pitch rise
     expect(freqOps[1].value!).toBeLessThan(250); // AHOOGA pitch drop
+
+    engine.dispose();
+  });
+
+  it('drives the environmental soundscape from the frame loop without adding timers', () => {
+    const engine = new SoundEngine();
+    engine.setStation('off');
+    engine.unlock();
+    const ctx = MockAudioContext.instances[0];
+    expect(vi.getTimerCount()).toBe(0);
+
+    const outdoor = {
+      district: 'princes_parade' as const,
+      indoor: null,
+      twilight: false,
+      crowd: 0.5,
+      vehicle: null,
+      vehicleSpeed: 0,
+      active: true,
+    };
+    const srcBefore = ctx.bufferSources.length;
+    for (let i = 0; i < 400; i += 1) {
+      ctx.currentTime += 0.1;
+      engine.updateEnvironment(0.1, outdoor);
+    }
+    // Wind + murmur beds loop, and sporadic events (birds, horses, bells…) were scheduled
+    const loops = ctx.bufferSources.slice(srcBefore).filter((src) => src.loop);
+    expect(loops.length).toBe(2);
+    expect(ctx.oscillators.length).toBeGreaterThan(10);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Vehicle engine loop starts for a motorcar and stops when the player gets out
+    const oscBeforeCar = ctx.oscillators.length;
+    engine.updateEnvironment(0.016, { ...outdoor, vehicle: 'motorcar', vehicleSpeed: 0.6 });
+    const engineOscs = ctx.oscillators.slice(oscBeforeCar);
+    expect(engineOscs.length).toBeGreaterThanOrEqual(3);
+    engine.updateEnvironment(0.016, outdoor);
+    expect(engineOscs.every((o) => o.stoppedAt !== null)).toBe(true);
+
+    // Indoor room tones and footsteps
+    engine.updateEnvironment(0.016, { ...outdoor, indoor: 'tea_rooms' });
+    const oscBeforeStep = ctx.oscillators.length;
+    engine.footstep(true, false);
+    expect(ctx.oscillators.length).toBeGreaterThan(oscBeforeStep);
+
+    // Pausing stops the looping beds
+    engine.setPaused(true);
+    expect(loops.every((src) => src.stoppedAt !== null)).toBe(true);
 
     engine.dispose();
   });

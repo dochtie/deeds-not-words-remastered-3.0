@@ -47,7 +47,7 @@ test.describe('Tier 3 — Mission 1, Dual Meters, Anti-Farming & Reload Save Per
         return { src: el.getAttribute('src') ?? el.src, ok: el.complete && el.naturalWidth > 0 };
       });
       expect(portraitInfo.ok, 'M1 briefing portrait must decode cleanly').toBe(true);
-      expect(portraitInfo.src).toContain('portrait_inglis.png');
+      expect(portraitInfo.src).toMatch(/portrait_inglis\.(png|webp)/);
 
       await expect(page.getByTestId(TEST_IDS.briefingTitle)).toContainText(/Hot Off the Press/i);
       await expect(page.getByTestId(TEST_IDS.briefingBadge)).toBeVisible();

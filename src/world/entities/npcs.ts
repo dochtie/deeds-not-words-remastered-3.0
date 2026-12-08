@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { createFaceTexture } from '../faceTexture';
+import { attachInstancedOutline } from '../outline';
 import type { AlertStars, DistrictId, MinimapNpcBlip, Vec2 } from '../../types/game';
 import {
   type AABB2D,
@@ -28,6 +30,8 @@ const BLACK_MARIA_COUNT = 2;
 const PATH_HISTORY_CAPACITY = 256;
 const BREADCRUMB_SPACING = 0.8;
 const NEARBY_CITIZEN_RADIUS = 12.5;
+const MAX_FOLLOWERS = 6;
+const FOLLOW_DURATION_SEC = 20;
 const BOBBY_CATCH_RADIUS = 1.85;
 const BLACK_MARIA_CATCH_RADIUS = 2.6;
 const WHISTLE_COOLDOWN_SEC = 2.4;
@@ -86,6 +90,9 @@ interface CitizenAgent {
   rallied: boolean;
   cheerTimer: number;
   startleTimer: number;
+  /** v2.2: seconds left trailing behind the player after being won over. */
+  followTimer: number;
+  followSlot: number;
   coatColor: number;
   hatColor: number;
   skinColor: number;
@@ -322,6 +329,10 @@ export class NpcManager {
   private readonly blipPool: MinimapNpcBlip[] = [];
   private readonly activeBlips: MinimapNpcBlip[] = [];
   private readonly rallyCandidates: { citizen: CitizenAgent; distSq: number }[] = [];
+  /** v2.2: citizen indices won over since the last consumeRecentRallies() call (for speech bubbles). */
+  private readonly recentRallies: number[] = [];
+  private followerCount = 0;
+  private playerHeadingForFollowers = 0;
 
   constructor(layout: CityLayout) {
     this.layout = layout;
@@ -371,8 +382,17 @@ export class NpcManager {
     this.armsInst.frustumCulled = false;
     this.root.add(this.armsInst);
 
-    const headGeo = new THREE.SphereGeometry(0.175, 8, 6);
-    const headMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    // Painted faces: white base × per-citizen skin instance colour; features stay dark
+    const headGeo = new THREE.SphereGeometry(0.175, 12, 8);
+    const npcFaceTex = createFaceTexture({
+      skin: '#ffffff',
+      hair: '#56443a',
+      ink: '#1c130f',
+      lip: '#9b3f38',
+      cheek: 'rgba(230, 120, 110, 0.35)',
+      size: 128,
+    });
+    const headMat = new THREE.MeshLambertMaterial({ color: 0xffffff, map: npcFaceTex });
     this.headInst = new THREE.InstancedMesh(headGeo, headMat, MAX_HUMANOIDS);
     this.headInst.frustumCulled = false;
     this.root.add(this.headInst);
@@ -432,6 +452,14 @@ export class NpcManager {
     this.blackMariaTrimInst.visible = false;
     this.root.add(this.blackMariaTrimInst);
 
+    // v2.2 ink outlines (inverted hull, shares instance matrices — +1 draw call per layer)
+    attachInstancedOutline(this.legsInst, 0.022);
+    attachInstancedOutline(this.torsoInst, 0.024);
+    attachInstancedOutline(this.armsInst, 0.02);
+    attachInstancedOutline(this.headInst, 0.022);
+    attachInstancedOutline(this.hatInst, 0.022);
+    attachInstancedOutline(this.blackMariaBodyInst, 0.05);
+
     // --- 1. Populate 140 Edwardian Citizens across 12 lively street pockets (0 extra draw calls!) ---
     const citizenZones: readonly {
       district: DistrictId;
@@ -490,6 +518,8 @@ export class NpcManager {
           rallied: false,
           cheerTimer: 0,
           startleTimer: 0,
+          followTimer: 0,
+          followSlot: 0,
           coatColor,
           hatColor,
           skinColor,
@@ -717,6 +747,14 @@ export class NpcManager {
       const c = this.rallyCandidates[i].citizen;
       c.rallied = true;
       c.cheerTimer = 3.6;
+      // v2.2: newly won-over citizens trail behind the player for a while (max 6 at once)
+      if (!this.marchActive && this.countFollowers() < MAX_FOLLOWERS) {
+        c.followTimer = FOLLOW_DURATION_SEC;
+        c.followSlot = this.followerCount % MAX_FOLLOWERS;
+        this.followerCount += 1;
+      }
+      const idx = this.citizens.indexOf(c);
+      if (idx >= 0 && this.recentRallies.length < 16) this.recentRallies.push(idx);
       // Ensure bright Purple-White-Green suffrage sash is crisp
       this.scratchColor.setHex(0xffffff);
       this.sashInst.setColorAt(c.slotIndex, this.scratchColor);
@@ -732,6 +770,32 @@ export class NpcManager {
     }
 
     return convertCount;
+  }
+
+  /** Indices of citizens won over since last call (drained). */
+  consumeRecentRallies(out: number[]): number[] {
+    out.length = 0;
+    for (let i = 0; i < this.recentRallies.length; i += 1) out.push(this.recentRallies[i]);
+    this.recentRallies.length = 0;
+    return out;
+  }
+
+  /** World position of a citizen's head (for speech bubbles). Returns false if unknown. */
+  getCitizenHeadPos(index: number, out: { x: number; y: number; z: number }): boolean {
+    const c = this.citizens[index];
+    if (!c) return false;
+    out.x = c.x;
+    out.y = 2.25;
+    out.z = c.z;
+    return true;
+  }
+
+  private countFollowers(): number {
+    let n = 0;
+    for (let i = 0; i < this.citizens.length; i += 1) {
+      if (this.citizens[i].followTimer > 0) n += 1;
+    }
+    return n;
   }
 
   startGrandMarch(startPos: Vec2, initialCount: number): void {
@@ -828,7 +892,10 @@ export class NpcManager {
       this.citizens[i].rallied = false;
       this.citizens[i].cheerTimer = 0;
       this.citizens[i].startleTimer = 0;
+      this.citizens[i].followTimer = 0;
     }
+    this.followerCount = 0;
+    this.recentRallies.length = 0;
     this.syncAllInstances();
   }
 
@@ -997,6 +1064,7 @@ export class NpcManager {
     const pHeading = Number.isFinite(playerHeading) ? playerHeading : 0;
 
     // 1. Update 50 Edwardian Citizens (polite non-violent stepping aside + cheer bounce)
+    this.playerHeadingForFollowers = pHeading;
     this.updateCitizens(safeDt, px, pz);
 
     // 2. Update 11 Bobbies & Inspector MacLeod (vision cones, building-occluded LOS, pursuit)
@@ -1048,6 +1116,48 @@ export class NpcManager {
       }
 
       if (dt <= 0) continue;
+
+      // v2.2 Followers: trail in a loose fan behind the player, then settle where they end up
+      if (c.followTimer > 0) {
+        c.followTimer = Math.max(0, c.followTimer - dt);
+        if (c.followTimer === 0 || this.marchActive || distPlayerSq > 60 * 60) {
+          c.followTimer = 0;
+          c.homeX = c.x;
+          c.homeZ = c.z;
+          c.targetX = c.x;
+          c.targetZ = c.z;
+          c.waitTimer = 1.5;
+          continue;
+        }
+        const h = this.playerHeadingForFollowers;
+        const row = Math.floor(c.followSlot / 3);
+        const col = (c.followSlot % 3) - 1;
+        const back = 3.4 + row * 1.6;
+        const side = col * 1.5;
+        const tx = px - Math.sin(h) * back - Math.cos(h) * side;
+        const tz = pz - Math.cos(h) * back + Math.sin(h) * side;
+        const fx = tx - c.x;
+        const fz = tz - c.z;
+        const fd = Math.hypot(fx, fz);
+        if (fd > 0.6) {
+          const spd = Math.min(8.5, 2.2 + fd * 1.4);
+          const resolved = resolveCircleAABB(
+            c.x,
+            c.z,
+            c.x + (fx / fd) * spd * dt,
+            c.z + (fz / fd) * spd * dt,
+            0.45,
+            0,
+          );
+          c.x = resolved.x;
+          c.z = resolved.z;
+          c.heading += wrapAngleDiff(Math.atan2(fx, fz), c.heading) * Math.min(1, dt * 8);
+          c.walkPhase += dt * spd * 2.2;
+        } else {
+          c.heading += wrapAngleDiff(Math.atan2(-dxP, -dzP), c.heading) * Math.min(1, dt * 4);
+        }
+        continue;
+      }
 
       // Strict Non-Violence: citizens politely step aside from player & vehicles
       if (distPlayerSq < politeRadiusSq && distPlayerSq > 1e-4) {

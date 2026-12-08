@@ -1,0 +1,15 @@
+{
+  "name": "Deeds Not Words: 1909",
+  "short_name": "Deeds 1909",
+  "description": "An Edwardian open-world game about the suffragists and suffragettes of Edinburgh.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#2b1a2e",
+  "theme_color": "#6A1B9A",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

@@ -18,16 +18,16 @@ const DISTRICT_DISPLAY_NAMES: Readonly<Record<DistrictId, string>> = {
 
 const MISSION_POSTER_ASSETS: Readonly<Record<MissionId, string>> = {
   m1_hot_off_press: './assets/art/poster_votes.png',
-  m2_suffragist: './assets/art/portrait_inglis.png',
-  m2_suffragette: './assets/art/portrait_pankhurst.png',
-  m3_deeds_on_skyline: './assets/art/portrait_dunlop.png',
-  m4_suffragist: './assets/art/portrait_inglis.png',
+  m2_suffragist: './assets/art/portrait_inglis.webp',
+  m2_suffragette: './assets/art/portrait_pankhurst.webp',
+  m3_deeds_on_skyline: './assets/art/portrait_dunlop.webp',
+  m4_suffragist: './assets/art/portrait_inglis.webp',
   m4_suffragette: './assets/art/poster_votes.png',
-  m5_census_boycott: './assets/art/portrait_inglis.png',
-  m6_chalk_boycott: './assets/art/portrait_inglis.png',
-  m6_broken_pane: './assets/art/portrait_pankhurst.png',
-  m7_underground_press: './assets/art/portrait_dunlop.png',
-  m5_breaking_cordon: './assets/art/portrait_pankhurst.png',
+  m5_census_boycott: './assets/art/portrait_inglis.webp',
+  m6_chalk_boycott: './assets/art/portrait_inglis.webp',
+  m6_broken_pane: './assets/art/portrait_pankhurst.webp',
+  m7_underground_press: './assets/art/portrait_dunlop.webp',
+  m5_breaking_cordon: './assets/art/portrait_pankhurst.webp',
   m6_grand_march: './assets/art/poster_votes.png',
 };
 
@@ -210,7 +210,7 @@ export function createMrWilliamsNewspaper(
       'Well-known Wallyford Primary P7 schoolmaster signs Dr Elsie Inglis\'s petition and inspires young citizens to debate equal voting rights.',
     body: `Crowds along Princes Parade broke into warm applause today when local teacher Mr Williams stepped out of Dr Elsie Inglis's Bookshop to add his signature to the Scottish Women's Suffrage Petition. Speaking to our correspondent between marking P7 jotters, Mr Williams declared: "Every young citizen in Wallyford deserves to see how ordinary people stood up for fairness with courage, kindness, and teamwork — Deeds, Not Words!" Extra copies are already flying off the Wallyford newsstands!`,
     editionNote: `Hidden Classroom Extra • Support: ${state.publicSupport}% • Press: ${state.pressCoverage}% • Wallyford P7 Special`,
-    posterAsset: './assets/art/portrait_mr_williams.png',
+    posterAsset: './assets/art/portrait_mr_williams.webp',
     supportDelta: 3,
     pressDelta: 2,
   };
@@ -239,7 +239,7 @@ export function createArrestNewspaper(
     subheadline,
     body,
     editionNote,
-    posterAsset: './assets/art/portrait_macleod.png',
+    posterAsset: './assets/art/portrait_macleod.webp',
     supportDelta: 0,
     pressDelta: 5,
   };

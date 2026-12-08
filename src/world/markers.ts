@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  CharacterPortraitId,
   LandmarkId,
   MissionDef,
   MissionStep,
@@ -7,8 +8,10 @@ import type {
   Vec2,
   Vec3,
 } from '../types/game';
-import type { CityLayout } from './cityData';
+import { type CityLayout, isPointInSolidBuilding } from './cityData';
 import { M3_BANNER_STEP_IDS } from '../data/missions';
+import { createFaceTexture } from './faceTexture';
+import { attachGroupOutlines } from './outline';
 
 export interface WorldMarkers {
   root: THREE.Group;
@@ -20,6 +23,8 @@ export interface WorldMarkers {
   syncPostcards(postcards: readonly PostcardDef[], collectedIds: ReadonlySet<string>): void;
   setStreetEvent(worldPos: Vec2 | null): void;
   setPrompt(worldPos: Vec3 | null, label: string): void;
+  /** v2.2: mission givers turn to face the player. */
+  setViewerPos(x: number, z: number): void;
   update(dt: number): void;
   dispose(): void;
 }
@@ -34,6 +39,60 @@ interface BeaconSlot {
   baseRadius: number;
   isActiveStep: boolean;
   phase: number;
+}
+
+interface GiverRig {
+  group: THREE.Group;
+  torsoMat: THREE.MeshLambertMaterial;
+  skirtMat: THREE.MeshLambertMaterial;
+  hatMat: THREE.MeshLambertMaterial;
+  featherMat: THREE.MeshLambertMaterial;
+  sashMat: THREE.MeshLambertMaterial;
+  label: THREE.Sprite;
+  labelCanvas: HTMLCanvasElement | null;
+  labelTex: THREE.CanvasTexture | null;
+  labelText: string;
+  armL: THREE.Group;
+  armR: THREE.Group;
+  phase: number;
+}
+
+const GIVER_STYLES: Record<
+  CharacterPortraitId,
+  { torso: number; skirt: number; hat: number; feather: number; sash: number }
+> = {
+  pankhurst: { torso: 0x3d2b52, skirt: 0x2a1f38, hat: 0x2b2233, feather: 0x8e44ad, sash: 0x6a1b9a },
+  inglis: { torso: 0x2f4a3a, skirt: 0x223428, hat: 0x3b3b3b, feather: 0xb71c1c, sash: 0xb71c1c },
+  dunlop: { torso: 0x2f3a55, skirt: 0x232a3f, hat: 0x5a3d6b, feather: 0x1b7a43, sash: 0x6a1b9a },
+  macleod: { torso: 0x1b2433, skirt: 0x161c27, hat: 0x111318, feather: 0x111318, sash: 0x1b2433 },
+};
+
+function drawNameLabel(canvas: HTMLCanvasElement, name: string, subtitle: string): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = 'rgba(250, 244, 228, 0.95)';
+  ctx.beginPath();
+  ctx.roundRect(8, 8, w - 16, h - 16, 18);
+  ctx.fill();
+  ctx.strokeStyle = '#3a2a1c';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.fillStyle = '#2a1d14';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  let size = 34;
+  ctx.font = `bold ${size}px Georgia, serif`;
+  while (ctx.measureText(name).width > w - 50 && size > 16) {
+    size -= 2;
+    ctx.font = `bold ${size}px Georgia, serif`;
+  }
+  ctx.fillText(name, w / 2, h * 0.42);
+  ctx.fillStyle = '#6a1b9a';
+  ctx.font = `italic 22px Georgia, serif`;
+  ctx.fillText(subtitle, w / 2, h * 0.75);
 }
 
 interface SkylineBannerSlot {
@@ -369,6 +428,111 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
     });
   }
 
+  // --- 1b. v2.2 Mission-giver characters standing beside start beacons (with name labels) ---
+  const giverFaceTex = createFaceTexture({ skin: '#e9c3a4', hair: '#4a3426', size: 128 });
+  if (giverFaceTex) trackTex(giverFaceTex);
+  const giverHeadMat = trackMat(new THREE.MeshLambertMaterial({ map: giverFaceTex, color: giverFaceTex ? 0xffffff : 0xe9c3a4 }));
+  const giverSkinMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xe9c3a4 }));
+  const giverBootMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x1f1915 }));
+  const giverSkirtGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.42, 0.95, 10));
+  const giverTorsoGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.55, 0.28));
+  const giverArmGeo = trackGeo(new THREE.BoxGeometry(0.13, 0.52, 0.14));
+  giverArmGeo.translate(0, -0.22, 0);
+  const giverHandGeo = trackGeo(new THREE.SphereGeometry(0.07, 6, 4));
+  const giverHeadGeo = trackGeo(new THREE.SphereGeometry(0.19, 16, 10));
+  const giverBrimGeo = trackGeo(new THREE.CylinderGeometry(0.4, 0.42, 0.04, 14));
+  const giverCrownGeo = trackGeo(new THREE.CylinderGeometry(0.2, 0.22, 0.18, 10));
+  const giverFeatherGeo = trackGeo(new THREE.BoxGeometry(0.05, 0.24, 0.14));
+  const giverSashGeo = trackGeo(new THREE.BoxGeometry(0.54, 0.11, 0.31));
+  const giverPlinthGeo = trackGeo(new THREE.CylinderGeometry(0.62, 0.7, 0.16, 16));
+  const giverPlinthMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x8a6d4b }));
+
+  const giverRigs: GiverRig[] = [];
+  for (let i = 0; i < MAX_BEACON_POOL - 1; i += 1) {
+    const group = new THREE.Group();
+    group.visible = false;
+    const torsoMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x3d2b52 }));
+    const skirtMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x2a1f38 }));
+    const hatMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x2b2233 }));
+    const featherMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x8e44ad }));
+    const sashMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x6a1b9a }));
+
+    const plinth = new THREE.Mesh(giverPlinthGeo, giverPlinthMat);
+    plinth.position.y = 0.08;
+    const skirt = new THREE.Mesh(giverSkirtGeo, skirtMat);
+    skirt.position.y = 0.62;
+    const legs = new THREE.Mesh(giverArmGeo, giverBootMat);
+    legs.scale.set(2.2, 0.4, 1.2);
+    legs.position.y = 0.26;
+    const torso = new THREE.Mesh(giverTorsoGeo, torsoMat);
+    torso.position.y = 1.36;
+    const sash = new THREE.Mesh(giverSashGeo, sashMat);
+    sash.position.set(0, 1.36, 0.005);
+    sash.rotation.z = -0.62;
+    const head = new THREE.Mesh(giverHeadGeo, giverHeadMat);
+    head.position.y = 1.84;
+    const brim = new THREE.Mesh(giverBrimGeo, hatMat);
+    brim.position.y = 2.0;
+    const crown = new THREE.Mesh(giverCrownGeo, hatMat);
+    crown.position.y = 2.1;
+    const feather = new THREE.Mesh(giverFeatherGeo, featherMat);
+    feather.position.set(0.2, 2.18, -0.03);
+    feather.rotation.z = -0.4;
+
+    const armL = new THREE.Group();
+    armL.position.set(0.3, 1.6, 0);
+    armL.add(new THREE.Mesh(giverArmGeo, torsoMat));
+    const handL = new THREE.Mesh(giverHandGeo, giverSkinMat);
+    handL.position.y = -0.5;
+    armL.add(handL);
+    const armR = new THREE.Group();
+    armR.position.set(-0.3, 1.6, 0);
+    armR.add(new THREE.Mesh(giverArmGeo, torsoMat));
+    const handR = new THREE.Mesh(giverHandGeo, giverSkinMat);
+    handR.position.y = -0.5;
+    armR.add(handR);
+
+    group.add(plinth, legs, skirt, torso, sash, head, brim, crown, feather, armL, armR);
+    attachGroupOutlines(group, 0.022, (m) => m !== plinth);
+
+    let labelCanvas: HTMLCanvasElement | null = null;
+    let labelTex: THREE.CanvasTexture | null = null;
+    if (typeof document !== 'undefined') {
+      labelCanvas = document.createElement('canvas');
+      labelCanvas.width = 512;
+      labelCanvas.height = 128;
+      labelTex = trackTex(new THREE.CanvasTexture(labelCanvas));
+      labelTex.colorSpace = THREE.SRGBColorSpace;
+    }
+    const labelMat = trackMat(
+      new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthWrite: false, fog: false }),
+    );
+    const label = new THREE.Sprite(labelMat);
+    label.scale.set(3.6, 0.9, 1);
+    label.position.y = 2.85;
+    label.renderOrder = 5;
+    group.add(label);
+
+    root.add(group);
+    giverRigs.push({
+      group,
+      torsoMat,
+      skirtMat,
+      hatMat,
+      featherMat,
+      sashMat,
+      label,
+      labelCanvas,
+      labelTex,
+      labelText: '',
+      armL,
+      armR,
+      phase: i * 1.7,
+    });
+  }
+  let viewerX = 0;
+  let viewerZ = 0;
+
   // --- 2. M3 Giant Skyline "VOTES FOR WOMEN" Banners ---
   const bannerTex = trackTex(createBannerClothTexture());
   const bannerClothMat = trackMat(
@@ -601,10 +765,46 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
         }
       }
 
-      // Available mission start beacons
+      // Available mission start beacons (each with its mission-giver standing beside it)
+      let giversUsed = 0;
       for (let i = 0; i < available.length && used < missionBeaconLimit; i += 1) {
         const m = available[i];
         const slot = beaconPool[used];
+        const rig = giverRigs[giversUsed];
+        if (rig) {
+          const style = GIVER_STYLES[m.giver] ?? GIVER_STYLES.pankhurst;
+          rig.torsoMat.color.setHex(style.torso);
+          rig.skirtMat.color.setHex(style.skirt);
+          rig.hatMat.color.setHex(style.hat);
+          rig.featherMat.color.setHex(style.feather);
+          rig.sashMat.color.setHex(style.sash);
+          rig.group.visible = true;
+          // Stand beside the beacon on clear pavement (never inside a wall)
+          const offsets: readonly [number, number][] = [
+            [2.6, 0.8],
+            [-2.6, 0.8],
+            [0.8, 2.6],
+            [0.8, -2.6],
+            [3.4, -1.2],
+          ];
+          let ox = offsets[0][0];
+          let oz = offsets[0][1];
+          for (const [cx, cz] of offsets) {
+            if (!isPointInSolidBuilding(m.startPos.x + cx, m.startPos.z + cz, 0.8, 0)) {
+              ox = cx;
+              oz = cz;
+              break;
+            }
+          }
+          rig.group.position.set(m.startPos.x + ox, 0, m.startPos.z + oz);
+          const text = `${m.giverName}|${m.title}`;
+          if (text !== rig.labelText && rig.labelCanvas && rig.labelTex) {
+            rig.labelText = text;
+            drawNameLabel(rig.labelCanvas, m.giverName, m.title);
+            rig.labelTex.needsUpdate = true;
+          }
+          giversUsed += 1;
+        }
         const colorKey = resolveMissionBeaconColor(m);
         slot.group.visible = true;
         slot.group.position.set(m.startPos.x, 0, m.startPos.z);
@@ -619,6 +819,9 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
 
       for (let i = used; i < missionBeaconLimit; i += 1) {
         beaconPool[i].group.visible = false;
+      }
+      for (let i = giversUsed; i < giverRigs.length; i += 1) {
+        giverRigs[i].group.visible = false;
       }
 
       // Sync permanent 3D skyline unfurled banners
@@ -678,9 +881,36 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
       promptSprite.visible = true;
     },
 
+    setViewerPos(x: number, z: number) {
+      viewerX = x;
+      viewerZ = z;
+    },
+
     update(dt: number) {
       const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
       elapsed += safeDt;
+
+      // Mission givers: face the player, beckon when close
+      for (let i = 0; i < giverRigs.length; i += 1) {
+        const rig = giverRigs[i];
+        if (!rig.group.visible) continue;
+        const dx = viewerX - rig.group.position.x;
+        const dz = viewerZ - rig.group.position.z;
+        const dist = Math.hypot(dx, dz);
+        const target = Math.atan2(dx, dz);
+        let diff = (target - rig.group.rotation.y) % (Math.PI * 2);
+        if (diff > Math.PI) diff -= Math.PI * 2;
+        if (diff < -Math.PI) diff += Math.PI * 2;
+        rig.group.rotation.y += diff * Math.min(1, safeDt * 3);
+        const beckon = dist < 16;
+        const wave = Math.sin(elapsed * (beckon ? 6 : 1.5) + rig.phase);
+        rig.armR.rotation.x = beckon ? -2.3 + wave * 0.35 : wave * 0.06;
+        rig.armR.rotation.z = beckon ? -0.25 : 0;
+        rig.armL.rotation.x = -wave * 0.05;
+        rig.label.position.y = 2.85 + Math.sin(elapsed * 2 + rig.phase) * 0.06;
+        // Up close the on-screen prompt already names the giver; hide the label so it never fills the camera
+        rig.label.visible = dist > 7;
+      }
 
       // Animate visible mission beacons
       for (let i = 0; i < beaconPool.length; i += 1) {

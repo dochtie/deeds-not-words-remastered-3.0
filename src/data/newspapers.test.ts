@@ -8,10 +8,10 @@ const BANNED_CONTENT_REGEX =
 
 const ALLOWED_ASSETS = new Set([
   './assets/art/poster_votes.png',
-  './assets/art/portrait_inglis.png',
-  './assets/art/portrait_pankhurst.png',
-  './assets/art/portrait_dunlop.png',
-  './assets/art/portrait_macleod.png',
+  './assets/art/portrait_inglis.webp',
+  './assets/art/portrait_pankhurst.webp',
+  './assets/art/portrait_dunlop.webp',
+  './assets/art/portrait_macleod.webp',
 ]);
 
 const PROFILES: readonly CampaignProfile[] = ['suffragist', 'balanced', 'suffragette'];
@@ -60,7 +60,7 @@ describe('newspapers — Dynamic Edwardian Front Pages', () => {
       for (const profile of PROFILES) {
         const issue = createMissionNewspaper(mission.id, state, profile);
         expect(issue.variant).toBe(mission.id === 'm6_grand_march' ? 'finale' : 'mission');
-        expect(issue.posterAsset).toMatch(/^\.\/assets\/art\/[a-z0-9_]+\.png$/);
+        expect(issue.posterAsset).toMatch(/^\.\/assets\/art\/[a-z0-9_]+\.(png|webp)$/);
         expect(ALLOWED_ASSETS.has(issue.posterAsset)).toBe(true);
         expect(issue.posterAsset.startsWith('/')).toBe(false);
         expect(issue.posterAsset.startsWith('http')).toBe(false);
@@ -78,7 +78,7 @@ describe('newspapers — Dynamic Edwardian Front Pages', () => {
       expect(arrest.headline).toMatch(/BAILED OUT/i);
       expect(arrest.supportDelta).toBe(0);
       expect(arrest.pressDelta).toBe(5);
-      expect(arrest.posterAsset).toBe('./assets/art/portrait_macleod.png');
+      expect(arrest.posterAsset).toBe('./assets/art/portrait_macleod.webp');
     }
   });
 
