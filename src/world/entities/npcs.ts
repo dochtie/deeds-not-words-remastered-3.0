@@ -18,10 +18,10 @@ export interface NpcUpdateResult {
   whistleBlown: boolean;
 }
 
-const CITIZEN_COUNT = 50;
+const CITIZEN_COUNT = 140;
 const BOBBY_COUNT = 11; // 10 Bobbies + 1 Inspector MacLeod
 const MAX_MARCHERS = 36; // 32+ visible 3D marchers (9 rows of 4)
-const MAX_HUMANOIDS = CITIZEN_COUNT + BOBBY_COUNT + MAX_MARCHERS; // 97
+const MAX_HUMANOIDS = CITIZEN_COUNT + BOBBY_COUNT + MAX_MARCHERS; // 187 (all share 7 InstancedMeshes = 0 extra draw calls!)
 const BANNER_BEARER_COUNT = 10;
 const BLACK_MARIA_COUNT = 2;
 
@@ -41,6 +41,10 @@ const CITIZEN_COAT_COLORS = [
   0x3e3b46, // Charcoal
   0x8a755b, // Tan trench
   0x2c4a4a, // Deep teal
+  0xe4dac4, // Cream Edwardian summer blouse/dress
+  0x24304a, // Deep navy pea coat
+  0x7d3b4e, // Claret cape
+  0x5c694c, // Highland olive tweed
 ];
 
 const CITIZEN_HAT_COLORS = [
@@ -49,6 +53,8 @@ const CITIZEN_HAT_COLORS = [
   0x4e3c30, // Tweed cap
   0x5c2d48, // Plum bonnet
   0x333942, // Felt hat
+  0xe9dec3, // Cream feathered sun hat
+  0x3f5e47, // Suffragist green bonnet
 ];
 
 const SKIN_TONES = [0xebc3a6, 0xe0b18f, 0xf2d1b8, 0xd49e78, 0xc78f68];
@@ -425,7 +431,7 @@ export class NpcManager {
     this.blackMariaTrimInst.visible = false;
     this.root.add(this.blackMariaTrimInst);
 
-    // --- 1. Populate 50 Edwardian Citizens across all 6 districts ---
+    // --- 1. Populate 140 Edwardian Citizens across 12 lively street pockets (0 extra draw calls!) ---
     const citizenZones: readonly {
       district: DistrictId;
       cx: number;
@@ -433,13 +439,24 @@ export class NpcManager {
       spread: number;
       count: number;
     }[] = [
-      // Rich density in Princes Gardens (M2A 10 petitions) & Market Square (M1 8 leaflets)
-      { district: 'princes_parade', cx: -145, cz: -195, spread: 42, count: 14 },
-      { district: 'market_square', cx: 124, cz: -32, spread: 40, count: 12 },
-      { district: 'wspu_hq', cx: -145, cz: -10, spread: 46, count: 6 },
-      { district: 'fleet_press', cx: 145, cz: -185, spread: 46, count: 6 },
-      { district: 'royal_mile', cx: -95, cz: 175, spread: 46, count: 6 },
-      { district: 'parliament_square', cx: 155, cz: 150, spread: 44, count: 6 },
+      // Princes Parade, Bookshop frontage & Gardens strollers (32)
+      { district: 'princes_parade', cx: -145, cz: -195, spread: 42, count: 18 },
+      { district: 'princes_parade', cx: -206, cz: -155, spread: 34, count: 14 },
+      // Market Square bustling shoppers & Clocktower plaza (28)
+      { district: 'market_square', cx: 124, cz: -32, spread: 38, count: 18 },
+      { district: 'market_square', cx: 188, cz: -10, spread: 42, count: 10 },
+      // Fleet Press Quarter newsrooms & boulevard commuters (20)
+      { district: 'fleet_press', cx: 145, cz: -185, spread: 44, count: 12 },
+      { district: 'fleet_press', cx: 98, cz: -135, spread: 38, count: 8 },
+      // WSPU HQ, Tea Rooms & Central Avenue commuters (22)
+      { district: 'wspu_hq', cx: -145, cz: -10, spread: 44, count: 12 },
+      { district: 'wspu_hq', cx: -40, cz: 0, spread: 50, count: 10 },
+      // Royal Mile, Assembly Arch & Bail House shoppers (20)
+      { district: 'royal_mile', cx: -95, cz: 175, spread: 46, count: 12 },
+      { district: 'royal_mile', cx: -196, cz: 110, spread: 42, count: 8 },
+      // Parliament Square crowds & Westminster spectators (18)
+      { district: 'parliament_square', cx: 155, cz: 150, spread: 42, count: 12 },
+      { district: 'parliament_square', cx: 60, cz: 196, spread: 44, count: 6 },
     ];
 
     let slot = 0;
@@ -812,6 +829,30 @@ export class NpcManager {
     this.syncAllInstances();
   }
 
+  gatherCrowdAround(pos: Vec2, searchRadius: number, maxCount: number): void {
+    const r2 = searchRadius * searchRadius;
+    let gathered = 0;
+    for (let i = 0; i < this.citizens.length && gathered < maxCount; i += 1) {
+      const c = this.citizens[i];
+      const dx = c.x - pos.x;
+      const dz = c.z - pos.z;
+      if (dx * dx + dz * dz <= r2) {
+        const angle = (gathered / Math.max(1, maxCount)) * Math.PI * 2;
+        const ringR = 3.2 + (gathered % 3) * 1.4;
+        const safe = findNearestSafePoint(
+          pos.x + Math.cos(angle) * ringR,
+          pos.z + Math.sin(angle) * ringR,
+          0.7,
+          0,
+        );
+        c.targetX = safe.x;
+        c.targetZ = safe.z;
+        c.waitTimer = 0;
+        gathered += 1;
+      }
+    }
+  }
+
   getMinimapBlips(): readonly MinimapNpcBlip[] {
     this.activeBlips.length = 0;
     let poolIdx = 0;
@@ -917,6 +958,11 @@ export class NpcManager {
 
       if (!c.rallied && distPlayerSq <= nearbyRadiusSq) {
         this.updateResult.nearbyUnralliedCitizens += 1;
+      }
+
+      // Skip AABB & stroll math for citizens far beyond fog visibility (keeps 140 citizens silky-fast on Chromebooks!)
+      if (distPlayerSq > 165 * 165) {
+        continue;
       }
 
       if (c.cheerTimer > 0) {

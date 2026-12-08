@@ -717,7 +717,11 @@ export async function expectCanvasRendered(
   expect(box!.width).toBeGreaterThanOrEqual(opts?.minWidth ?? 300);
   expect(box!.height).toBeGreaterThanOrEqual(opts?.minHeight ?? 200);
 
-  const buffer = await locator.screenshot({ type: 'png' });
+  const buffer = await page.screenshot({
+    type: 'png',
+    clip: { x: box!.x, y: box!.y, width: box!.width, height: box!.height },
+    animations: 'disabled',
+  });
   const stats = analyzePngBuffer(buffer);
   expect(
     stats.uniqueColorBuckets,

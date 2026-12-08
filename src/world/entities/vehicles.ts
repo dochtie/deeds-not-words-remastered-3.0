@@ -302,8 +302,7 @@ export class VehicleManager {
   // Instanced visual layers (compact draw calls!)
   private readonly shadowInst: THREE.InstancedMesh;
   private readonly wheelInst: THREE.InstancedMesh;
-  private readonly bikeFrameInst: THREE.InstancedMesh | null = null;
-  private readonly bikeTrimInst: THREE.InstancedMesh | null = null;
+  private readonly bikeBodyInst: THREE.InstancedMesh | null = null;
   private readonly tramBodyInst: THREE.InstancedMesh;
 
   // Reusable scratch objects (zero per-frame allocations)
@@ -317,8 +316,6 @@ export class VehicleManager {
     this.root.name = 'vehicles_root';
 
     // Shared Edwardian MeshLambertMaterials
-    const darkIronMat = new THREE.MeshLambertMaterial({ color: 0x26292e });
-    const brassMat = new THREE.MeshLambertMaterial({ color: 0xd9a83c });
     const vertexColorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     const tyreMat = new THREE.MeshLambertMaterial({ color: 0x222020 });
     const buntingTex = createBuntingTexture();
@@ -363,42 +360,156 @@ export class VehicleManager {
     this.shadowInst.frustumCulled = false;
     this.root.add(this.shadowInst);
 
-    // 2. Shared spinning wheels (1 draw call for all 22 wheels)
+    // 2. Shared spinning wheels (1 draw call for all wheels)
     const wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.28, 10);
     wheelGeo.rotateZ(Math.PI / 2);
     this.wheelInst = new THREE.InstancedMesh(wheelGeo, tyreMat, totalWheels);
     this.wheelInst.frustumCulled = false;
     this.root.add(this.wheelInst);
 
-    // 3. Instanced Safety Bicycles (2 draw calls total for all 3 bikes)
+    // 3. Detailed Edwardian Safety Bicycle (1 merged vertex-colored draw call for all bikes!)
     if (bikeCount > 0) {
-      const frameGeo = new THREE.BoxGeometry(0.14, 0.46, 1.24);
-      this.bikeFrameInst = new THREE.InstancedMesh(frameGeo, darkIronMat, bikeCount);
-      this.bikeFrameInst.frustumCulled = false;
-      this.root.add(this.bikeFrameInst);
-
-      const trimGeo = new THREE.BoxGeometry(0.68, 0.14, 0.32);
-      this.bikeTrimInst = new THREE.InstancedMesh(trimGeo, brassMat, bikeCount);
-      this.bikeTrimInst.frustumCulled = false;
-      this.root.add(this.bikeTrimInst);
+      const boxAt = (
+        w: number,
+        h: number,
+        d: number,
+        x: number,
+        y: number,
+        z: number,
+        rx = 0,
+        rz = 0,
+      ): THREE.BufferGeometry => {
+        const g = new THREE.BoxGeometry(w, h, d);
+        if (rx !== 0) g.rotateX(rx);
+        if (rz !== 0) g.rotateZ(rz);
+        g.translate(x, y, z);
+        return g;
+      };
+      const bikeMergedGeo = mergeColoredGeos([
+        // Diamond frame: top tube, down tube, seat tube, chainstays
+        { geo: boxAt(0.08, 0.08, 0.72, 0, 0.84, 0.12), color: 0x1e2824 },
+        { geo: boxAt(0.08, 0.08, 0.84, 0, 0.62, 0.18, 0.48), color: 0x1e2824 },
+        { geo: boxAt(0.08, 0.56, 0.08, 0, 0.68, -0.18, -0.16), color: 0x1e2824 },
+        { geo: boxAt(0.06, 0.07, 0.56, -0.07, 0.42, -0.34), color: 0x1e2824 },
+        { geo: boxAt(0.06, 0.07, 0.56, 0.07, 0.42, -0.34), color: 0x1e2824 },
+        // Front fork & mudguards
+        { geo: boxAt(0.06, 0.62, 0.07, -0.08, 0.66, 0.54, 0.24), color: 0x1e2824 },
+        { geo: boxAt(0.06, 0.62, 0.07, 0.08, 0.66, 0.54, 0.24), color: 0x1e2824 },
+        { geo: boxAt(0.14, 0.06, 0.52, 0, 0.76, -0.58), color: 0x2b3630 },
+        { geo: boxAt(0.14, 0.06, 0.5, 0, 0.76, 0.58), color: 0x2b3630 },
+        // Leather saddle
+        { geo: boxAt(0.24, 0.1, 0.34, 0, 0.99, -0.22), color: 0x5c341d },
+        // Steering stem, swept brass handlebars & bell
+        { geo: boxAt(0.07, 0.24, 0.07, 0, 0.98, 0.45), color: 0xd9a83c },
+        { geo: boxAt(0.74, 0.07, 0.07, 0, 1.08, 0.43), color: 0xd9a83c },
+        { geo: boxAt(0.08, 0.08, 0.18, -0.34, 1.08, 0.36), color: 0x3b2416 },
+        { geo: boxAt(0.08, 0.08, 0.18, 0.34, 1.08, 0.36), color: 0x3b2416 },
+        // Wicker front basket with purple-white-green Votes for Women leaflets!
+        { geo: boxAt(0.36, 0.26, 0.28, 0, 0.94, 0.66), color: 0xc2985c },
+        { geo: boxAt(0.28, 0.08, 0.2, 0, 1.09, 0.66), color: 0xfaf5e6 },
+        { geo: boxAt(0.38, 0.06, 0.3, 0, 0.94, 0.66), color: 0x6a1b9a },
+      ]);
+      this.bikeBodyInst = new THREE.InstancedMesh(bikeMergedGeo, vertexColorMat, bikeCount);
+      this.bikeBodyInst.frustumCulled = false;
+      this.root.add(this.bikeBodyInst);
     }
 
-    // 4. Instanced Double-Decker Edwardian Trams (1 merged vertex-colored draw call for BOTH trams!)
-    const tramLowerGeo = new THREE.BoxGeometry(2.45, 1.35, 8.2);
-    tramLowerGeo.translate(0, 1.08, 0);
-    const tramWindowGeo = new THREE.BoxGeometry(2.5, 0.85, 7.6);
-    tramWindowGeo.translate(0, 2.08, 0);
-    const tramUpperGeo = new THREE.BoxGeometry(2.42, 1.15, 7.9);
-    tramUpperGeo.translate(0, 3.06, 0);
-    const tramRoofGeo = new THREE.BoxGeometry(2.55, 0.24, 8.3);
-    tramRoofGeo.translate(0, 3.74, 0);
+    // 4. Sculpted 1909 Edwardian Double-Decker Open-Top Tram (1 merged vertex-colored draw call for ALL 3 trams!)
+    const tramParts: { geo: THREE.BufferGeometry; color: number }[] = [];
+    const pushTramBox = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      color: number,
+      rx = 0,
+    ) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      if (rx !== 0) g.rotateX(rx);
+      g.translate(x, y, z);
+      tramParts.push({ geo: g, color });
+    };
 
-    const tramMergedGeo = mergeColoredGeos([
-      { geo: tramLowerGeo, color: 0x8e1f26 }, // Edwardian tram crimson
-      { geo: tramWindowGeo, color: 0x7ca2b8 }, // Glazed windows
-      { geo: tramUpperGeo, color: 0xf4ecd8 }, // Cream upper deck
-      { geo: tramRoofGeo, color: 0xd9a83c }, // Brass roof trim
-    ]);
+    const CRIMSON = 0x8e1f26;
+    const DARK_RED = 0x61151b;
+    const CREAM = 0xf4ecd8;
+    const TEAK = 0x5c361e;
+    const BRASS = 0xe0b243;
+    const IRON = 0x222328;
+    const GLASS = 0x87b3cc;
+    const LAMP_GLOW = 0xffe48a;
+    const PURPLE_BAND = 0x6a1b9a;
+
+    // Undercarriage, wheel bogie skirts & wrought-iron cowcatchers
+    pushTramBox(2.15, 0.36, 8.6, 0, 0.44, 0, IRON);
+    pushTramBox(2.35, 0.14, 0.55, 0, 0.36, 4.45, IRON);
+    pushTramBox(2.35, 0.14, 0.55, 0, 0.36, -4.45, IRON);
+
+    // Lower deck crimson hull + recessed saloon + cream waist panel
+    pushTramBox(2.48, 0.92, 6.6, 0, 1.04, 0, CRIMSON);
+    pushTramBox(2.54, 0.22, 6.66, 0, 1.48, 0, CREAM);
+    pushTramBox(2.32, 0.98, 6.3, 0, 2.02, 0, GLASS); // Warm glazed window core
+    // Lower deck wooden window mullions (6 individual window bays per side!)
+    for (let i = 0; i < 7; i += 1) {
+      const wz = -3.15 + i * 1.05;
+      pushTramBox(0.14, 1.02, 0.18, -1.2, 2.02, wz, TEAK);
+      pushTramBox(0.14, 1.02, 0.18, 1.2, 2.02, wz, TEAK);
+    }
+    // Lower deck end bulkheads & saloon cornice roof
+    pushTramBox(2.48, 1.05, 0.22, 0, 2.02, 3.22, DARK_RED);
+    pushTramBox(2.48, 1.05, 0.22, 0, 2.02, -3.22, DARK_RED);
+    pushTramBox(2.58, 0.18, 8.7, 0, 2.58, 0, TEAK);
+
+    // Open front & rear curved boarding vestibules with crimson dash panels, brass stanchions & glowing headlamps
+    pushTramBox(2.32, 0.14, 1.05, 0, 0.68, 3.78, TEAK);
+    pushTramBox(2.32, 0.14, 1.05, 0, 0.68, -3.78, TEAK);
+    pushTramBox(2.26, 0.95, 0.18, 0, 1.18, 4.28, CRIMSON);
+    pushTramBox(2.26, 0.95, 0.18, 0, 1.18, -4.28, CRIMSON);
+    pushTramBox(0.1, 1.9, 0.1, -1.08, 1.62, 4.22, BRASS);
+    pushTramBox(0.1, 1.9, 0.1, 1.08, 1.62, 4.22, BRASS);
+    pushTramBox(0.1, 1.9, 0.1, -1.08, 1.62, -4.22, BRASS);
+    pushTramBox(0.1, 1.9, 0.1, 1.08, 1.62, -4.22, BRASS);
+    // Warm glowing front & rear brass headlamps
+    pushTramBox(0.36, 0.36, 0.18, 0, 1.24, 4.4, BRASS);
+    pushTramBox(0.24, 0.24, 0.08, 0, 1.24, 4.5, LAMP_GLOW);
+    pushTramBox(0.36, 0.36, 0.18, 0, 1.24, -4.4, BRASS);
+    pushTramBox(0.24, 0.24, 0.08, 0, 1.24, -4.5, LAMP_GLOW);
+
+    // Open-top upper deck: cream side modesty panels, gold/purple Edwardian advert strip, brass guard rails
+    pushTramBox(0.14, 0.72, 8.2, -1.22, 3.02, 0, CREAM);
+    pushTramBox(0.14, 0.72, 8.2, 1.22, 3.02, 0, CREAM);
+    pushTramBox(0.18, 0.22, 7.2, -1.23, 3.04, 0, PURPLE_BAND); // Iconic Edinburgh tram side advert stripe
+    pushTramBox(0.18, 0.22, 7.2, 1.23, 3.04, 0, PURPLE_BAND);
+    // Upper deck front & rear destination boards
+    pushTramBox(2.38, 0.72, 0.16, 0, 3.02, 4.18, CREAM);
+    pushTramBox(2.38, 0.72, 0.16, 0, 3.02, -4.18, CREAM);
+    pushTramBox(1.88, 0.26, 0.22, 0, 3.06, 4.22, IRON);
+    pushTramBox(1.88, 0.26, 0.22, 0, 3.06, -4.22, IRON);
+    // Brass top safety rails around the open-air upper deck
+    pushTramBox(0.08, 0.08, 8.3, -1.22, 3.56, 0, BRASS);
+    pushTramBox(0.08, 0.08, 8.3, 1.22, 3.56, 0, BRASS);
+    pushTramBox(2.44, 0.08, 0.08, 0, 3.56, 4.18, BRASS);
+    pushTramBox(2.44, 0.08, 0.08, 0, 3.56, -4.18, BRASS);
+    for (let i = 0; i < 5; i += 1) {
+      const pz = -3.8 + i * 1.9;
+      pushTramBox(0.07, 0.24, 0.07, -1.22, 3.44, pz, BRASS);
+      pushTramBox(0.07, 0.24, 0.07, 1.22, 3.44, pz, BRASS);
+    }
+
+    // Upper-deck wooden garden-seat benches (4 rows visible on the open top!)
+    for (let r = 0; r < 4; r += 1) {
+      const bz = -2.4 + r * 1.6;
+      pushTramBox(0.76, 0.32, 0.44, -0.62, 2.82, bz, TEAK);
+      pushTramBox(0.76, 0.32, 0.44, 0.62, 2.82, bz, TEAK);
+    }
+
+    // Tall angled brass trolley pole reaching skyward
+    pushTramBox(0.32, 0.22, 0.32, 0, 2.74, -0.2, IRON);
+    pushTramBox(0.07, 2.55, 0.07, 0, 4.05, -0.85, BRASS, -0.38);
+
+    const tramMergedGeo = mergeColoredGeos(tramParts);
     this.tramBodyInst = new THREE.InstancedMesh(tramMergedGeo, vertexColorMat, tramCount);
     this.tramBodyInst.frustumCulled = false;
     this.root.add(this.tramBodyInst);
@@ -465,7 +576,7 @@ export class VehicleManager {
     }
 
     // Instantiate 3 live autonomous Double-Decker Edwardian Trams (Tram 1 rolls right past Bookshop/Princes Parade shortly after launch!)
-    const initialTramTs = [0.96, 0.29, 0.62];
+    const initialTramTs = [0.93, 0.27, 0.60];
     for (let i = 0; i < tramCount; i += 1) {
       const startT = initialTramTs[i];
       const sample = sampleClosedSpline(layout.tramLoopPoints, startT);
@@ -801,19 +912,12 @@ export class VehicleManager {
 
       // 3. Update vehicle body
       if (v.kind === 'bicycle') {
-        if (this.bikeFrameInst && this.bikeTrimInst && v.instIndex >= 0) {
-          dummy.position.set(v.x, 0.68, v.z);
+        if (this.bikeBodyInst && v.instIndex >= 0) {
+          dummy.position.set(v.x, 0, v.z);
           dummy.rotation.set(0, v.heading, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
-          this.bikeFrameInst.setMatrixAt(v.instIndex, dummy.matrix);
-
-          // Handlebars + brass bell mounted forward
-          dummy.position.set(v.x + sinH * 0.48, 1.04, v.z + cosH * 0.48);
-          dummy.rotation.set(0, v.heading + v.steerAngle, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          this.bikeTrimInst.setMatrixAt(v.instIndex, dummy.matrix);
+          this.bikeBodyInst.setMatrixAt(v.instIndex, dummy.matrix);
         }
       } else if (v.kind === 'tram') {
         // Double-decker Edwardian tram (1 merged vertex-colored instanced mesh)
@@ -830,8 +934,7 @@ export class VehicleManager {
 
     this.shadowInst.instanceMatrix.needsUpdate = true;
     this.wheelInst.instanceMatrix.needsUpdate = true;
-    if (this.bikeFrameInst) this.bikeFrameInst.instanceMatrix.needsUpdate = true;
-    if (this.bikeTrimInst) this.bikeTrimInst.instanceMatrix.needsUpdate = true;
+    if (this.bikeBodyInst) this.bikeBodyInst.instanceMatrix.needsUpdate = true;
     this.tramBodyInst.instanceMatrix.needsUpdate = true;
   }
 

@@ -1064,6 +1064,168 @@ export function buildEdwardianCity(
     root.add(stopInst);
   }
 
+  // 8g. Living Edwardian Street Vignettes (Market Stalls, Princes Gardens Bandstand, Flowerbeds & News Kiosks — 1 merged draw call!)
+  {
+    const propParts: { geo: THREE.BufferGeometry; color: number }[] = [];
+    const pushPropBox = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      color: number,
+      ry = 0,
+    ) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      if (ry !== 0) g.rotateY(ry);
+      g.translate(x, y, z);
+      propParts.push({ geo: g, color });
+    };
+    const pushPropCyl = (
+      rt: number,
+      rb: number,
+      h: number,
+      seg: number,
+      x: number,
+      y: number,
+      z: number,
+      color: number,
+    ) => {
+      const g = new THREE.CylinderGeometry(rt, rb, h, seg);
+      g.translate(x, y, z);
+      propParts.push({ geo: g, color });
+    };
+
+    const WOOD = 0x7a4e2d;
+    const CRATE = 0xa67647;
+    const CREAM = 0xf5eedb;
+    const CRIMSON = 0x9c2831;
+    const GREEN = 0x1b7a43;
+    const PURPLE = 0x6a1b9a;
+    const IRON = 0x262930;
+    const STONE = 0xc9b592;
+    const FLOWER_A = 0xd94b64;
+    const FLOWER_B = 0xe8b931;
+
+    // 1. Market Square Edwardian Market Stalls (striped canopies + wooden tables + produce crates)
+    const stalls: { x: number; z: number; ry: number; accent: number }[] = [
+      { x: 112, z: -48, ry: Math.PI / 2, accent: CRIMSON },
+      { x: 112, z: -24, ry: Math.PI / 2, accent: GREEN },
+      { x: 176, z: -48, ry: -Math.PI / 2, accent: PURPLE },
+      { x: 176, z: -24, ry: -Math.PI / 2, accent: CRIMSON },
+      { x: 132, z: -12, ry: 0, accent: GREEN },
+      { x: 162, z: -12, ry: 0, accent: CRIMSON },
+    ];
+    for (const s of stalls) {
+      const cosR = Math.cos(s.ry);
+      const sinR = Math.sin(s.ry);
+      const local = (lx: number, ly: number, lz: number, w: number, h: number, d: number, col: number) => {
+        pushPropBox(w, h, d, s.x + lx * cosR + lz * sinR, ly, s.z - lx * sinR + lz * cosR, col, s.ry);
+      };
+      // Counter table & corner posts
+      local(0, 0.55, 0, 4.2, 0.95, 1.5, WOOD);
+      local(-1.95, 1.55, -0.62, 0.14, 2.5, 0.14, WOOD);
+      local(1.95, 1.55, -0.62, 0.14, 2.5, 0.14, WOOD);
+      local(-1.95, 1.48, 0.62, 0.14, 2.35, 0.14, WOOD);
+      local(1.95, 1.48, 0.62, 0.14, 2.35, 0.14, WOOD);
+      // Striped canopy awning
+      local(-1.4, 2.78, 0, 1.4, 0.16, 2.1, s.accent);
+      local(0, 2.78, 0, 1.4, 0.16, 2.1, CREAM);
+      local(1.4, 2.78, 0, 1.4, 0.16, 2.1, s.accent);
+      // Goods & flower crates on counter
+      local(-1.1, 1.18, 0, 0.9, 0.35, 0.7, CRATE);
+      local(0.2, 1.18, 0, 0.85, 0.32, 0.7, FLOWER_A);
+      local(1.2, 1.18, 0, 0.85, 0.32, 0.7, FLOWER_B);
+    }
+
+    // 2. Princes Gardens Octagonal Edwardian Bandstand Gazebo (near x=-147, z=-116)
+    const bx = -147;
+    const bz = -116;
+    pushPropCyl(4.4, 4.7, 0.75, 8, bx, 0.38, bz, STONE);
+    pushPropCyl(4.1, 4.1, 0.14, 8, bx, 0.82, bz, WOOD);
+    for (let i = 0; i < 8; i += 1) {
+      const a = (i / 8) * Math.PI * 2;
+      pushPropCyl(0.1, 0.12, 3.1, 6, bx + Math.cos(a) * 3.7, 2.35, bz + Math.sin(a) * 3.7, IRON);
+    }
+    pushPropCyl(0.4, 4.9, 1.65, 8, bx, 4.65, bz, GREEN);
+    pushPropCyl(0.18, 0.25, 0.8, 6, bx, 5.75, bz, FLOWER_B);
+
+    // 3. Ornamental Flowerbeds in Princes Gardens & Parliament Square
+    const flowerbeds: { x: number; z: number }[] = [
+      { x: -168, z: -135 },
+      { x: -126, z: -135 },
+      { x: -168, z: -168 },
+      { x: -126, z: -168 },
+      { x: 132, z: 142 },
+      { x: 164, z: 142 },
+    ];
+    for (const f of flowerbeds) {
+      pushPropBox(4.2, 0.34, 2.4, f.x, 0.17, f.z, STONE);
+      pushPropBox(3.6, 0.28, 1.8, f.x, 0.42, f.z, GREEN);
+      pushPropBox(1.2, 0.22, 0.9, f.x - 0.8, 0.62, f.z, FLOWER_A);
+      pushPropBox(1.2, 0.22, 0.9, f.x + 0.8, 0.62, f.z, FLOWER_B);
+    }
+
+    // 4. Edwardian Newspaper Kiosks & Votes for Women Leaflet Stands
+    const kiosks: { x: number; z: number; ry: number }[] = [
+      { x: -186, z: -185, ry: 0 },
+      { x: 185, z: -185, ry: Math.PI },
+      { x: -184, z: -16, ry: Math.PI / 2 },
+      { x: -116, z: 185, ry: 0 },
+      { x: 126, z: 185, ry: Math.PI },
+    ];
+    for (const k of kiosks) {
+      pushPropBox(2.2, 2.5, 1.8, k.x, 1.25, k.z, GREEN, k.ry);
+      pushPropBox(2.55, 0.35, 2.15, k.x, 2.65, k.z, CRIMSON, k.ry);
+      pushPropBox(1.7, 0.8, 1.92, k.x, 1.6, k.z, CREAM, k.ry);
+      pushPropBox(1.5, 0.24, 1.96, k.x, 2.15, k.z, PURPLE, k.ry);
+    }
+
+    // Merge all street vignette geometries with vertex colors into 1 single draw call
+    const nonIndexed: { geo: THREE.BufferGeometry; col: THREE.Color }[] = [];
+    let totalVerts = 0;
+    for (let i = 0; i < propParts.length; i += 1) {
+      const src = propParts[i].geo;
+      const ni = src.index ? src.toNonIndexed() : src.clone();
+      if (!ni.getAttribute('normal')) ni.computeVertexNormals();
+      totalVerts += ni.getAttribute('position').count;
+      nonIndexed.push({ geo: ni, col: new THREE.Color(propParts[i].color) });
+      src.dispose();
+    }
+    const pArr = new Float32Array(totalVerts * 3);
+    const nArr = new Float32Array(totalVerts * 3);
+    const cArr = new Float32Array(totalVerts * 3);
+    let off = 0;
+    for (let i = 0; i < nonIndexed.length; i += 1) {
+      const { geo, col } = nonIndexed[i];
+      const p = geo.getAttribute('position');
+      const n = geo.getAttribute('normal');
+      for (let v = 0; v < p.count; v += 1) {
+        const idx = (off + v) * 3;
+        pArr[idx] = p.getX(v);
+        pArr[idx + 1] = p.getY(v);
+        pArr[idx + 2] = p.getZ(v);
+        nArr[idx] = n.getX(v);
+        nArr[idx + 1] = n.getY(v);
+        nArr[idx + 2] = n.getZ(v);
+        cArr[idx] = col.r;
+        cArr[idx + 1] = col.g;
+        cArr[idx + 2] = col.b;
+      }
+      off += p.count;
+      geo.dispose();
+    }
+    const propMerged = trackGeo(new THREE.BufferGeometry());
+    propMerged.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+    propMerged.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
+    propMerged.setAttribute('color', new THREE.BufferAttribute(cArr, 3));
+    const propMat = trackMat(new THREE.MeshLambertMaterial({ vertexColors: true }));
+    const propMesh = new THREE.Mesh(propMerged, propMat);
+    propMesh.name = 'edwardian_street_vignettes';
+    root.add(propMesh);
+  }
+
   // --- 9. District Street Signboards + Landmark Plaques (1 Shared Atlas = 2 Draw Calls!) ---
   const signEntries: { title: string; subtitle: string; accent: string; x: number; y: number; z: number; rotY: number }[] = [
     { title: 'PRINCES PARADE', subtitle: 'GARDENS & BOOKSHOP', accent: '#1b7a43', x: -186, y: 4.5, z: -186, rotY: Math.PI / 4 },

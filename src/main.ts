@@ -35,6 +35,7 @@ import { MissionDirector } from './core/missionDirector';
 import { createProceduralTextures } from './world/textures';
 import { buildEdwardianCity } from './world/cityBuilder';
 import { createWorldMarkers } from './world/markers';
+import { StreetEventDirector } from './world/streetEvents';
 
 import { InputManager } from './core/input';
 import { PlayerController } from './world/entities/player';
@@ -172,6 +173,7 @@ function bootstrap(): void {
   const player = new PlayerController(CITY_LAYOUT, initialState.customization);
   const vehicles = new VehicleManager(CITY_LAYOUT);
   const npcs = new NpcManager(CITY_LAYOUT);
+  const streetEvents = new StreetEventDirector();
 
   scene.add(city.root, markers.root, player.mesh, vehicles.root, npcs.root);
 
@@ -201,10 +203,16 @@ function bootstrap(): void {
   );
 
   // Pre-allocated scratch objects to avoid per-frame allocations
-  const followTargetScratch = {
+  const followTargetScratch: {
+    pos: { x: number; z: number };
+    heading: number;
+    speed: number;
+    kind: VehicleKind;
+  } = {
     pos: { x: 0, z: 0 },
     heading: 0,
     speed: 0,
+    kind: 'bicycle',
   };
   const directorCtxScratch: DirectorContext = {
     playerPos: player.position,
@@ -226,6 +234,7 @@ function bootstrap(): void {
     playerZ: 0,
     playerHeading: 0,
     waypoint: null,
+    streetEvent: null,
     vehicles: vehicles.getAllSnapshots(),
     npcs: npcs.getMinimapBlips(),
     uncollectedPostcards,
@@ -382,6 +391,8 @@ function bootstrap(): void {
           stopGrandMarchCleanly();
           npcs.resetBobbiesAfterBail();
           npcs.resetCitizens();
+          streetEvents.reset();
+          markers.setStreetEvent(null);
           store.resetSave();
           store.setCustomization(customization);
           store.setAccessibility(keepTitleAccessibility);
@@ -473,6 +484,8 @@ function bootstrap(): void {
         stopGrandMarchCleanly();
         npcs.resetBobbiesAfterBail();
         npcs.resetCitizens();
+        streetEvents.reset();
+        markers.setStreetEvent(null);
         store.resetSave();
 
         const fresh = store.getState();
@@ -651,6 +664,22 @@ function bootstrap(): void {
       }
     }
 
+    // Priority 2.5: Live Street Event interaction prompt
+    const activeEvent = streetEvents.getActive();
+    if (activeEvent) {
+      const evDist = dist2D(px, pz, activeEvent.def.pos.x, activeEvent.def.pos.z);
+      if (evDist <= activeEvent.def.radius) {
+        promptWorldPosScratch.x = activeEvent.def.pos.x;
+        promptWorldPosScratch.y = 3.1;
+        promptWorldPosScratch.z = activeEvent.def.pos.z;
+        markers.setPrompt(
+          promptWorldPosScratch,
+          activeEvent.def.action === 'chant' ? '[Space]' : '[E]',
+        );
+        return activeEvent.def.prompt;
+      }
+    }
+
     // Priority 3: Nearby borrowable vehicle or tram when on foot
     if (!activeVeh) {
       const nearestVeh = vehicles.findNearestInteractable(
@@ -823,7 +852,8 @@ function bootstrap(): void {
         if (nearestVeh) {
           const entered = vehicles.enterVehicle(nearestVeh.id);
           if (entered) {
-            player.setVisible(false);
+            // Keep character visibly riding on Bicycle, open-top Motorcar, and open-top Tram upper deck!
+            player.setVisible(entered.kind !== 'delivery_van');
             player.position.x = entered.x;
             player.position.z = entered.z;
             player.heading = entered.heading;
@@ -849,6 +879,7 @@ function bootstrap(): void {
       followTargetScratch.pos.z = activeVeh.z;
       followTargetScratch.heading = activeVeh.heading;
       followTargetScratch.speed = activeVeh.speed;
+      followTargetScratch.kind = activeVeh.kind;
       player.update(dt, snap, camera, store.getState().alertStars, followTargetScratch);
     } else {
       player.update(dt, snap, camera, store.getState().alertStars);
@@ -1036,6 +1067,55 @@ function bootstrap(): void {
       openNewspaperModal(arrestIssue, false);
     }
 
+    // Update Live Edwardian Street Events (Soapbox Debates, Newsboy Rushes, Flash Banners, Bandstand Sing-Alongs)
+    const stateBeforeEvents = store.getState();
+    if (stateBeforeEvents.screen === 'playing') {
+      const newlySpawned = streetEvents.update(dt, player.position, !grandMarchActive);
+      if (newlySpawned) {
+        npcs.gatherCrowdAround(newlySpawned.pos, 60, 10);
+        markers.setStreetEvent(newlySpawned.pos);
+        hud.showToast(newlySpawned.announceToast, 'info');
+      }
+
+      const activeEv = streetEvents.getActive();
+      if (activeEv) {
+        markers.setStreetEvent(activeEv.def.pos);
+        const evDist = dist2D(
+          player.position.x,
+          player.position.z,
+          activeEv.def.pos.x,
+          activeEv.def.pos.z,
+        );
+        const triggered =
+          evDist <= activeEv.def.radius &&
+          !openedBriefingThisFrame &&
+          ((activeEv.def.action === 'interact' && snap.interactJustPressed) ||
+            (activeEv.def.action === 'chant' && snap.jumpOrAction));
+
+        if (triggered) {
+          const done = streetEvents.completeActive();
+          if (done) {
+            markers.setStreetEvent(null);
+            store.adjustMeters(done.supportDelta, done.pressDelta);
+            npcs.rallyNearbyCitizens(done.pos, 18.0, 6);
+            player.triggerWave(done.action === 'chant' ? 'megaphone' : 'placard');
+            soundEngine.playSfx(done.action === 'chant' ? 'megaphone' : 'crowd_cheer');
+            if (
+              done.triggersOneStarAlert &&
+              !store.getState().accessibility.noArrestMode &&
+              store.getState().alertStars < 1
+            ) {
+              store.setAlertStars(1);
+              soundEngine.playSfx('whistle');
+            }
+            hud.showToast(done.completeToast, done.pressDelta > done.supportDelta ? 'press' : 'support');
+          }
+        }
+      } else {
+        markers.setStreetEvent(null);
+      }
+    }
+
     // Update 3D City Bunting, Barricades & Markers
     const latestState = store.getState();
     const activeStep = director.getActiveStep();
@@ -1089,6 +1169,8 @@ function bootstrap(): void {
       minimapFrameScratch.waypoint = null;
     }
 
+    const activeStreetEv = streetEvents.getActive();
+    minimapFrameScratch.streetEvent = activeStreetEv ? activeStreetEv.def.pos : null;
     minimapFrameScratch.playerX = player.position.x;
     minimapFrameScratch.playerZ = player.position.z;
     minimapFrameScratch.playerHeading = player.heading;

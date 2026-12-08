@@ -4,6 +4,7 @@ import type {
   MissionDef,
   MissionStep,
   PostcardDef,
+  Vec2,
   Vec3,
 } from '../types/game';
 import type { CityLayout } from './cityData';
@@ -17,12 +18,13 @@ export interface WorldMarkers {
     unfurledBanners: readonly string[],
   ): void;
   syncPostcards(postcards: readonly PostcardDef[], collectedIds: ReadonlySet<string>): void;
+  setStreetEvent(worldPos: Vec2 | null): void;
   setPrompt(worldPos: Vec3 | null, label: string): void;
   update(dt: number): void;
   dispose(): void;
 }
 
-type BeaconColorKey = 'gold' | 'green' | 'purple';
+type BeaconColorKey = 'gold' | 'green' | 'purple' | 'teal';
 
 interface BeaconSlot {
   group: THREE.Group;
@@ -58,6 +60,7 @@ const BEACON_COLORS: Record<BeaconColorKey, number> = {
   gold: 0xf0b429,
   green: 0x1b7a43,
   purple: 0x6a1b9a,
+  teal: 0x14b8a6,
 };
 
 function createBannerClothTexture(): THREE.CanvasTexture {
@@ -295,6 +298,15 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
         depthWrite: false,
       }),
     ),
+    teal: trackMat(
+      new THREE.MeshBasicMaterial({
+        color: BEACON_COLORS.teal,
+        transparent: true,
+        opacity: 0.26,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    ),
   };
 
   const solidMats: Record<BeaconColorKey, THREE.MeshBasicMaterial> = {
@@ -319,6 +331,14 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
         color: 0xb05ae6,
         transparent: true,
         opacity: 0.9,
+        side: THREE.DoubleSide,
+      }),
+    ),
+    teal: trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x2dd4bf,
+        transparent: true,
+        opacity: 0.92,
         side: THREE.DoubleSide,
       }),
     ),
@@ -555,10 +575,11 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
       activeStep: MissionStep | null,
       unfurledBanners: readonly string[],
     ) {
+      const missionBeaconLimit = MAX_BEACON_POOL - 1;
       let used = 0;
 
       // Active mission step gets highest visual priority
-      if (activeStep && used < MAX_BEACON_POOL) {
+      if (activeStep && used < missionBeaconLimit) {
         const slot = beaconPool[used];
         const colorKey = activeStep.beaconColor;
         slot.group.visible = true;
@@ -581,7 +602,7 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
       }
 
       // Available mission start beacons
-      for (let i = 0; i < available.length && used < MAX_BEACON_POOL; i += 1) {
+      for (let i = 0; i < available.length && used < missionBeaconLimit; i += 1) {
         const m = available[i];
         const slot = beaconPool[used];
         const colorKey = resolveMissionBeaconColor(m);
@@ -596,7 +617,7 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
         used += 1;
       }
 
-      for (let i = used; i < MAX_BEACON_POOL; i += 1) {
+      for (let i = used; i < missionBeaconLimit; i += 1) {
         beaconPool[i].group.visible = false;
       }
 
@@ -623,6 +644,22 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
       }
       activePostcardCount = used;
       syncPostcardMatrices();
+    },
+
+    setStreetEvent(worldPos: Vec2 | null) {
+      const slot = beaconPool[MAX_BEACON_POOL - 1];
+      if (!worldPos) {
+        slot.group.visible = false;
+        return;
+      }
+      slot.group.visible = true;
+      slot.group.position.set(worldPos.x, 0, worldPos.z);
+      slot.beam.material = beamMats.teal;
+      slot.ring.material = solidMats.teal;
+      slot.diamond.material = solidMats.teal;
+      slot.beam.scale.set(1.05, 0.85, 1.05);
+      slot.baseRadius = 1.45;
+      slot.isActiveStep = true;
     },
 
     setPrompt(worldPos: Vec3 | null, label: string) {

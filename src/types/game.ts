@@ -224,6 +224,7 @@ export interface MinimapFrameData {
   playerZ: number;
   playerHeading: number;
   waypoint: { x: number; z: number; color: 'green' | 'purple' | 'gold' } | null;
+  streetEvent?: { x: number; z: number } | null;
   vehicles: readonly VehicleSnapshot[];
   npcs: readonly MinimapNpcBlip[];
   uncollectedPostcards: readonly PostcardDef[];

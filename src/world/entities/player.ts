@@ -483,7 +483,7 @@ export class PlayerController {
     input: InputSnapshot,
     camera: THREE.PerspectiveCamera,
     activeAlert: AlertStars,
-    followTarget?: { pos: Vec2; heading: number; speed: number },
+    followTarget?: { pos: Vec2; heading: number; speed: number; kind?: 'bicycle' | 'motorcar' | 'delivery_van' | 'tram' },
   ): void {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
 
@@ -502,7 +502,7 @@ export class PlayerController {
     let moveSpeed = 0;
 
     if (followTarget) {
-      // Riding a vehicle/tram: track vehicle pose
+      // Riding a vehicle/tram: keep character visibly mounted!
       this.position.x = clamp(followTarget.pos.x, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
       this.position.z = clamp(followTarget.pos.z, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
       this.heading = followTarget.heading;
@@ -512,18 +512,61 @@ export class PlayerController {
       this.jumpVel = 0;
       camTargetHeading = followTarget.heading;
       moveSpeed = Math.abs(followTarget.speed);
-      isMoving = moveSpeed > 0.8;
+      isMoving = moveSpeed > 0.4;
 
-      this.leftLegPivot.rotation.x = 0;
-      this.rightLegPivot.rotation.x = 0;
-      this.leftArmPivot.rotation.x = 0;
-      if (this.waveTimer <= 0) {
-        this.rightArmPivot.rotation.x = 0;
-        this.rightArmPivot.rotation.z = 0;
+      if (followTarget.kind === 'bicycle') {
+        // Seated upright on the bicycle saddle, hands reaching onto the brass handlebars, legs pedaling!
+        this.bodyGroup.position.set(0, 0.36, -0.18);
+        this.bodyGroup.rotation.x = 0.22;
+        if (isMoving) {
+          this.walkPhase += safeDt * Math.max(3.5, moveSpeed * 1.65);
+        }
+        const pedal = Math.sin(this.walkPhase) * (isMoving ? 0.52 : 0.12);
+        this.leftLegPivot.rotation.x = -0.58 + pedal;
+        this.rightLegPivot.rotation.x = -0.58 - pedal;
+        this.leftArmPivot.rotation.x = -1.12;
+        if (this.waveTimer <= 0) {
+          this.rightArmPivot.rotation.x = -1.12;
+          this.rightArmPivot.rotation.z = 0;
+        }
+      } else if (followTarget.kind === 'motorcar') {
+        // Seated in the open-top WSPU campaign motorcar driver's bench!
+        this.bodyGroup.position.set(0, 0.48, -0.45);
+        this.bodyGroup.rotation.x = 0.06;
+        this.leftLegPivot.rotation.x = -1.25;
+        this.rightLegPivot.rotation.x = -1.25;
+        this.leftArmPivot.rotation.x = -0.88;
+        if (this.waveTimer <= 0) {
+          this.rightArmPivot.rotation.x = -0.88;
+          this.rightArmPivot.rotation.z = 0;
+        }
+      } else if (followTarget.kind === 'tram') {
+        // Riding proudly on the open-air upper deck of the Edwardian Double-Decker Tram!
+        this.bodyGroup.position.set(0, 2.66, 1.35);
+        this.bodyGroup.rotation.x = 0;
+        this.leftLegPivot.rotation.x = 0;
+        this.rightLegPivot.rotation.x = 0;
+        this.leftArmPivot.rotation.x = -0.18;
+        if (this.waveTimer <= 0) {
+          this.rightArmPivot.rotation.x = -0.18;
+          this.rightArmPivot.rotation.z = 0;
+        }
+      } else {
+        this.bodyGroup.position.set(0, 0, 0);
+        this.bodyGroup.rotation.x = 0;
+        this.leftLegPivot.rotation.x = 0;
+        this.rightLegPivot.rotation.x = 0;
+        this.leftArmPivot.rotation.x = 0;
+        if (this.waveTimer <= 0) {
+          this.rightArmPivot.rotation.x = 0;
+          this.rightArmPivot.rotation.z = 0;
+        }
       }
-      this.bodyGroup.position.y = 0;
     } else {
-      // On-foot camera-relative movement
+      // On-foot camera-relative movement (restore standing posture)
+      this.bodyGroup.position.x = 0;
+      this.bodyGroup.position.z = 0;
+      this.bodyGroup.rotation.x = 0;
       // Camera forward = (sin(camYaw), cos(camYaw)), screen-right = (-cos(camYaw), sin(camYaw))
       const fwdX = Math.sin(this.camYaw);
       const fwdZ = Math.cos(this.camYaw);

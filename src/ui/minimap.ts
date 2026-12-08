@@ -335,6 +335,32 @@ export class MinimapRenderer {
       ctx.restore();
     }
 
+    // 8b. Live Street Event pulsing teal star blip
+    if (data.streetEvent) {
+      const evPulse = 1 + 0.25 * Math.sin(this.pulseTime * 3.4);
+      ctx.save();
+      ctx.translate(data.streetEvent.x, data.streetEvent.z);
+      ctx.rotate(-rotAngle);
+      const rOuter = 6.2 * evPulse * invScale;
+      const rInner = 2.8 * evPulse * invScale;
+      ctx.fillStyle = '#14b8a6';
+      ctx.strokeStyle = '#FAF8F2';
+      ctx.lineWidth = 1.4 * invScale;
+      ctx.beginPath();
+      for (let k = 0; k < 8; k += 1) {
+        const a = (k * Math.PI) / 4;
+        const r = k % 2 === 0 ? rOuter : rInner;
+        const sx = Math.cos(a) * r;
+        const sy = Math.sin(a) * r;
+        if (k === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
     ctx.restore(); // End world-space transform
 
     // 9. GPS Waypoint (in screen-space relative to center, with edge chevron if off-radar)
