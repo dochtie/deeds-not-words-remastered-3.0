@@ -1383,9 +1383,23 @@ function bootstrap(): void {
     markers.update(dt);
 
     // Update HUD & Live Rotating 2D GTA Minimap
+    const activeStreetEv = streetEvents.getActive();
+    let liveEventLabel: string | null = null;
+    if (activeStreetEv && latestState.screen === 'playing') {
+      const distM = Math.round(
+        dist2D(
+          player.position.x,
+          player.position.z,
+          activeStreetEv.def.pos.x,
+          activeStreetEv.def.pos.z,
+        ),
+      );
+      liveEventLabel = `★ LIVE EVENT • ${activeStreetEv.def.districtLabel} (${distM}m)`;
+    }
+
     const latestVeh = vehicles.getActiveVehicle();
     const speedKmh = latestVeh ? Math.abs(latestVeh.speed) * 3.6 : 0;
-    hud.update(latestState, activeStep, promptText, speedKmh);
+    hud.update(latestState, activeStep, promptText, speedKmh, liveEventLabel);
 
     if (activeStep) {
       waypointScratch.x = activeStep.interactPos.x;
@@ -1421,7 +1435,6 @@ function bootstrap(): void {
       minimapFrameScratch.waypoint = null;
     }
 
-    const activeStreetEv = streetEvents.getActive();
     minimapFrameScratch.streetEvent = activeStreetEv ? activeStreetEv.def.pos : null;
     minimapFrameScratch.playerX = player.position.x;
     minimapFrameScratch.playerZ = player.position.z;
