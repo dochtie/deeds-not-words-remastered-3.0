@@ -23,7 +23,7 @@ export const GRAND_MARCH_INITIAL_CONTINGENT = 30;
 const HEAT_COOLDOWN_EPSILON = 1e-6;
 
 const MISSION_BY_ID: ReadonlyMap<MissionId, MissionDef> = new Map(MISSIONS.map((m) => [m.id, m]));
-const ALL_SLOTS: readonly MissionSlot[] = [1, 2, 3, 4, 5, 6];
+const ALL_SLOTS: readonly MissionSlot[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 function dist2D(a: Vec2, b: Vec2): number {
   return Math.hypot(a.x - b.x, a.z - b.z);
@@ -173,7 +173,26 @@ export class MissionDirector {
 
       case 'interact_point': {
         if (dist <= step.radius && ctx.interactPressed && vehicleSatisfied) {
-          if (
+          if (step.windowTargetId) {
+            this.store.recordBrokenWindow(step.windowTargetId);
+            events.push({
+              type: 'sfx',
+              sfx: 'glass_shatter',
+              toast: 'Paper-wrapped stone shattered empty Ministry pane! (+Press, -Support)',
+            });
+          } else if (step.chalkAction) {
+            events.push({
+              type: 'citizen_rallied',
+              sfx: 'chalk_scrape',
+              toast: 'Chalked "VOTES FOR WOMEN!" on the flagstones!',
+            });
+          } else if (step.leafletAction) {
+            events.push({
+              type: 'citizen_rallied',
+              sfx: 'leaflet',
+              toast: 'Fluttering leaflets showered onto Princes Parade!',
+            });
+          } else if (
             mission.id === 'm3_deeds_on_skyline' ||
             step.visualPos !== undefined ||
             step.id.includes('banner')
@@ -202,6 +221,8 @@ export class MissionDirector {
             events.push({ type: 'sfx', sfx: 'megaphone' });
           } else if (mission.id === 'm1_hot_off_press' || mission.id === 'm4_suffragette') {
             events.push({ type: 'sfx', sfx: 'leaflet' });
+          } else if (mission.id === 'm7_underground_press') {
+            events.push({ type: 'sfx', sfx: 'newspaper_press' });
           } else {
             events.push({ type: 'sfx', sfx: 'crowd_cheer' });
           }

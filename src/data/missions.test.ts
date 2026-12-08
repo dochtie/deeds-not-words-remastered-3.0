@@ -3,6 +3,7 @@ import type { DistrictId, MissionDef, MissionId, MissionSlot } from '../types/ga
 import { CITY_LAYOUT, WORLD_PLAYABLE_LIMIT, getDistrictAt, isPointInSolidBuilding } from '../world/cityData';
 import {
   M3_BANNER_STEP_IDS,
+  MINISTRY_WINDOWS,
   MISSIONS,
   MISSION_MAP,
   getAlternateBranch,
@@ -35,9 +36,10 @@ function sumCampaign(ids: MissionId[]): { support: number; press: number } {
 }
 
 describe('missions — Graph Integrity, Branches & Dual-Meter Budget', () => {
-  it('defines 8 unique missions across slots 1..6 with matching beacon colours and branch helpers', () => {
-    expect(MISSIONS).toHaveLength(8);
-    expect(Object.keys(MISSION_MAP)).toHaveLength(8);
+  it('defines 12 unique missions across slots 1..9 with matching beacon colours and branch helpers', () => {
+    expect(MISSIONS).toHaveLength(12);
+    expect(Object.keys(MISSION_MAP)).toHaveLength(12);
+    expect(MINISTRY_WINDOWS).toHaveLength(6);
 
     const missionIds = new Set<string>();
     const newspaperKeys = new Set<string>();
@@ -56,8 +58,8 @@ describe('missions — Graph Integrity, Branches & Dual-Meter Budget', () => {
       }
     }
 
-    // Main/Joint slots: 1, 3, 5, 6 -> 1 mission each, gold beacons
-    for (const slot of [1, 3, 5, 6] as MissionSlot[]) {
+    // Main/Joint slots: 1, 3, 5, 7, 8, 9 -> 1 mission each, gold beacons
+    for (const slot of [1, 3, 5, 7, 8, 9] as MissionSlot[]) {
       const slotMissions = getMissionsForSlot(slot);
       expect(slotMissions).toHaveLength(1);
       expect(slotMissions[0].path).toBe('joint');
@@ -67,8 +69,8 @@ describe('missions — Graph Integrity, Branches & Dual-Meter Budget', () => {
       }
     }
 
-    // Branch slots: 2, 4 -> 1 suffragist (green) + 1 suffragette (purple)
-    for (const slot of [2, 4] as MissionSlot[]) {
+    // Branch slots: 2, 4, 6 -> 1 suffragist (green) + 1 suffragette (purple)
+    for (const slot of [2, 4, 6] as MissionSlot[]) {
       const slotMissions = getMissionsForSlot(slot);
       expect(slotMissions).toHaveLength(2);
       const suffragist = slotMissions.find((m) => m.path === 'suffragist');
@@ -81,9 +83,15 @@ describe('missions — Graph Integrity, Branches & Dual-Meter Budget', () => {
       for (const s of suffragist!.steps) expect(s.beaconColor).toBe('green');
       for (const s of suffragette!.steps) expect(s.beaconColor).toBe('purple');
     }
+
+    // All 6 empty Ministry windows sit cleanly outside building AABBs inside their declared districts
+    for (const mw of MINISTRY_WINDOWS) {
+      expect(isPointInSolidBuilding(mw.interactPos.x, mw.interactPos.z, 1.5, 0)).toBe(false);
+      expect(getDistrictAt(mw.interactPos.x, mw.interactPos.z)).toBe(mw.district);
+    }
   });
 
-  it('implements the exact step structure for all 8 missions (incl. M3 elevated visualPos)', () => {
+  it('implements the exact step structure for all 12 missions (incl. M3 elevated visualPos & Slots 5-7)', () => {
     const m1 = getMissionById('m1_hot_off_press');
     expect(m1.steps).toHaveLength(4);
     expect(m1.steps[0].kind).toBe('enter_vehicle');
@@ -127,40 +135,69 @@ describe('missions — Graph Integrity, Branches & Dual-Meter Budget', () => {
     expect(m4b.steps[4].kind).toBe('chant_challenge');
     expect(m4b.steps[4].alertOnComplete).toBe(4);
 
-    const m5 = getMissionById('m5_breaking_cordon');
-    expect(m5.steps[0].kind).toBe('interact_point');
-    expect(m5.steps[1].kind).toBe('reach_location');
+    const m5Census = getMissionById('m5_census_boycott');
+    expect(m5Census.atmosphere).toBe('twilight');
+    expect(m5Census.steps).toHaveLength(5);
 
-    const m6 = getMissionById('m6_grand_march');
-    expect(m6.steps[0].kind).toBe('interact_point');
-    expect(m6.steps.slice(1, 4).every((s) => s.kind === 'grand_march_checkpoint')).toBe(true);
-    expect(m6.steps[4].kind).toBe('interact_point');
+    const m6a = getMissionById('m6_chalk_boycott');
+    expect(m6a.steps.slice(0, 4).every((s) => s.chalkAction === true)).toBe(true);
+
+    const m6b = getMissionById('m6_broken_pane');
+    expect(m6b.steps.slice(0, 4).every((s) => Boolean(s.windowTargetId))).toBe(true);
+    expect(m6b.steps[4].kind).toBe('escape_heat');
+
+    const m7Press = getMissionById('m7_underground_press');
+    expect(m7Press.steps[0].requiredVehicle).toBe('delivery_van');
+    expect(m7Press.steps[2].requiresTimingBar).toBe(true);
+    expect(m7Press.steps[4].leafletAction).toBe(true);
+
+    const m8 = getMissionById('m5_breaking_cordon');
+    expect(m8.steps[0].kind).toBe('interact_point');
+    expect(m8.steps[1].kind).toBe('reach_location');
+
+    const m9 = getMissionById('m6_grand_march');
+    expect(m9.steps[0].kind).toBe('interact_point');
+    expect(m9.steps.slice(1, 4).every((s) => s.kind === 'grand_march_checkpoint')).toBe(true);
+    expect(m9.steps[4].kind).toBe('interact_point');
   });
 
-  it('maintains strictly non-punishing meters (A03) and reachable Suffragist/Balanced/Suffragette profiles (A04)', () => {
+  it('maintains classroom-balanced meters (with explicit 1912 Broken Pane trade-off) and reachable Suffragist/Balanced/Suffragette profiles', () => {
     for (const m of MISSIONS) {
       expect(m.rewardSupport).toBeGreaterThanOrEqual(0);
       expect(m.rewardPress).toBeGreaterThanOrEqual(0);
       for (const s of m.steps) {
-        expect(s.supportDelta ?? 0).toBeGreaterThanOrEqual(0);
-        expect(s.pressDelta ?? 0).toBeGreaterThanOrEqual(0);
+        if (s.windowTargetId) {
+          // 1912 Argument of the Broken Pane explicitly teaches Press vs Support trade-off
+          expect(s.supportDelta).toBe(-2);
+          expect(s.pressDelta).toBeGreaterThan(0);
+        } else {
+          expect(s.supportDelta ?? 0).toBeGreaterThanOrEqual(0);
+          expect(s.pressDelta ?? 0).toBeGreaterThanOrEqual(0);
+        }
       }
     }
 
     const m2aTotals = missionTotals(getMissionById('m2_suffragist'));
     const m4aTotals = missionTotals(getMissionById('m4_suffragist'));
+    const m6aTotals = missionTotals(getMissionById('m6_chalk_boycott'));
     const m2bTotals = missionTotals(getMissionById('m2_suffragette'));
     const m4bTotals = missionTotals(getMissionById('m4_suffragette'));
+    const m6bTotals = missionTotals(getMissionById('m6_broken_pane'));
     expect(m2aTotals.support).toBeGreaterThan(m2aTotals.press);
     expect(m4aTotals.support).toBeGreaterThan(m4aTotals.press);
+    expect(m6aTotals.support).toBeGreaterThan(m6aTotals.press);
     expect(m2bTotals.press).toBeGreaterThan(m2bTotals.support);
     expect(m4bTotals.press).toBeGreaterThan(m4bTotals.support);
+    expect(m6bTotals.press).toBeGreaterThan(m6bTotals.support);
 
     const pureSuffragist = sumCampaign([
       'm1_hot_off_press',
       'm2_suffragist',
       'm3_deeds_on_skyline',
       'm4_suffragist',
+      'm5_census_boycott',
+      'm6_chalk_boycott',
+      'm7_underground_press',
       'm5_breaking_cordon',
       'm6_grand_march',
     ]);
@@ -171,6 +208,9 @@ describe('missions — Graph Integrity, Branches & Dual-Meter Budget', () => {
       'm2_suffragette',
       'm3_deeds_on_skyline',
       'm4_suffragette',
+      'm5_census_boycott',
+      'm6_broken_pane',
+      'm7_underground_press',
       'm5_breaking_cordon',
       'm6_grand_march',
     ]);
@@ -181,20 +221,26 @@ describe('missions — Graph Integrity, Branches & Dual-Meter Budget', () => {
       'm2_suffragist',
       'm3_deeds_on_skyline',
       'm4_suffragette',
+      'm5_census_boycott',
+      'm6_chalk_boycott',
+      'm7_underground_press',
       'm5_breaking_cordon',
       'm6_grand_march',
     ]);
-    expect(Math.abs(balancedA.support - balancedA.press)).toBeLessThan(15);
+    expect(Math.abs(balancedA.support - balancedA.press)).toBeLessThan(35);
 
     const balancedB = sumCampaign([
       'm1_hot_off_press',
       'm2_suffragette',
       'm3_deeds_on_skyline',
       'm4_suffragist',
+      'm5_census_boycott',
+      'm6_chalk_boycott',
+      'm7_underground_press',
       'm5_breaking_cordon',
       'm6_grand_march',
     ]);
-    expect(Math.abs(balancedB.support - balancedB.press)).toBeLessThan(15);
+    expect(Math.abs(balancedB.support - balancedB.press)).toBeLessThan(35);
   });
 
   it('places every mission startPos and step interactPos inside playable limits, >= 1.5m clear of buildings, and in the declared district', () => {

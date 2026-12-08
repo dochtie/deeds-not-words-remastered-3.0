@@ -23,6 +23,10 @@ const MISSION_POSTER_ASSETS: Readonly<Record<MissionId, string>> = {
   m3_deeds_on_skyline: './assets/art/portrait_dunlop.png',
   m4_suffragist: './assets/art/portrait_inglis.png',
   m4_suffragette: './assets/art/poster_votes.png',
+  m5_census_boycott: './assets/art/portrait_inglis.png',
+  m6_chalk_boycott: './assets/art/portrait_inglis.png',
+  m6_broken_pane: './assets/art/portrait_pankhurst.png',
+  m7_underground_press: './assets/art/portrait_dunlop.png',
   m5_breaking_cordon: './assets/art/portrait_pankhurst.png',
   m6_grand_march: './assets/art/poster_votes.png',
 };
@@ -122,8 +126,40 @@ export function createMissionNewspaper(
       body = `Postal workers discovered neat bundles of suffrage leaflets inside four city pillar boxes just as bold chants of "Deeds, Not Words!" echoed from Parliament Railings in full view of Fleet Street photographers. ${editorial}`;
       break;
 
+    case 'm5_census_boycott':
+      dateLine = '2 APRIL 1911 — TWILIGHT CENSUS NIGHT';
+      headline = 'NO VOTE, NO CENSUS! ALL-NIGHT VIGIL IN PRINCES GARDENS!';
+      subheadline =
+        'Hundreds of Scottish and UK women boycott the official household count under glowing gaslamps.';
+      body = `From WSPU Tea Rooms to Royal Mile boarding houses, women left their doors empty on Census Night and gathered peacefully at Princes Gardens Bandstand chanting "If women do not count, neither shall they be counted!" ${editorial}`;
+      break;
+
+    case 'm6_chalk_boycott':
+      dateLine = 'EDINBURGH & LONDON — SPRING 1912';
+      headline = 'PAVEMENT CHALK & BOYCOTT RALLY WIN OVER CITIZENS!';
+      subheadline =
+        'Bold "VOTES FOR WOMEN!" chalk slogans brighten four city squares ahead of a packed Market Square rally.';
+      body = `Morning commuters stepped across neat white-and-purple chalk announcements calling for equal votes. Many readers praised Dr Elsie Inglis's lawful suffragist tactics for winning hearts and minds peacefully. ${editorial}`;
+      break;
+
+    case 'm6_broken_pane':
+      dateLine = 'PARLIAMENT SQUARE — MARCH 1912';
+      headline = 'ARGUMENT OF THE BROKEN PANE STUNS WESTMINSTER!';
+      subheadline =
+        'Paper-wrapped stones shatter empty Ministry windows with zero harm to people — sparking fierce national debate.';
+      body = `Supporters of Emmeline Pankhurst argued that broken government glass forced stubborn politicians to notice women's rights, while many shopkeepers and suffragists warned it cost Public Support. Newspaper sales soared across Britain! ${editorial}`;
+      break;
+
+    case 'm7_underground_press':
+      dateLine = 'FLEET PRESS & ROYAL MILE — SPRING 1913';
+      headline = 'THE UNDERGROUND PRESS RAINS LEAFLETS FROM THE TRAM!';
+      subheadline =
+        'Rescued copper plates print a secret Royal Mile edition before fluttering leaflets blanket Princes Parade.';
+      body = `Despite police patrols around Fleet Press, volunteers smuggled the printing plates to a hidden Royal Mile cellar, ran off thousands of fresh copies, and showered cheering crowds from the upper deck of a Double-Decker Tram! ${editorial}`;
+      break;
+
     case 'm5_breaking_cordon':
-      dateLine = 'ROYAL MILE — JUNE 1911';
+      dateLine = 'ROYAL MILE — JUNE 1913';
       headline = 'THE GUDE CAUSE BANNER REACHES THE ARCH!';
       subheadline =
         "Quick thinking via tram and Royal Mile alleys carries the embroidered silk banner past Inspector MacLeod's cordon.";
@@ -131,7 +167,7 @@ export function createMissionNewspaper(
       break;
 
     case 'm6_grand_march': {
-      dateLine = '17 JUNE 1911 — GRAND PROCESSION FINALE';
+      dateLine = 'GRAND PROCESSION FINALE — EDINBURGH & LONDON';
       if (profile === 'suffragist') {
         headline = 'PEACEFUL THOUSANDS MARCH TO PARLIAMENT!';
       } else if (profile === 'suffragette') {

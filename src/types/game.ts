@@ -58,10 +58,14 @@ export type MissionId =
   | 'm3_deeds_on_skyline'
   | 'm4_suffragist'
   | 'm4_suffragette'
+  | 'm5_census_boycott'
+  | 'm6_chalk_boycott'
+  | 'm6_broken_pane'
+  | 'm7_underground_press'
   | 'm5_breaking_cordon'
   | 'm6_grand_march';
 
-export type MissionSlot = 1 | 2 | 3 | 4 | 5 | 6;
+export type MissionSlot = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
 export type MissionStepKind =
   | 'enter_vehicle'
@@ -86,6 +90,11 @@ export interface MissionStep {
   supportDelta?: number;
   pressDelta?: number;
   beaconColor: 'green' | 'purple' | 'gold';
+  requiresTimingBar?: boolean;
+  timingLabel?: string;
+  windowTargetId?: string;
+  chalkAction?: boolean;
+  leafletAction?: boolean;
 }
 
 export interface MissionDef {
@@ -103,6 +112,7 @@ export interface MissionDef {
   rewardSupport: number;
   rewardPress: number;
   newspaperKey: string;
+  atmosphere?: 'golden_hour' | 'twilight';
 }
 
 export interface PostcardDef {
@@ -138,10 +148,12 @@ export interface PersistedSaveV1 {
   pressCoverage: number; // 0..100
   completedMissions: MissionId[];
   completedSlots: MissionSlot[];
-  branchChoices: Partial<Record<2 | 4, 'suffragist' | 'suffragette'>>;
+  branchChoices: Partial<Record<2 | 4 | 6, 'suffragist' | 'suffragette'>>;
   collectedPostcards: string[];
   arrestCount: number;
   marchersRecruited: number;
+  brokenWindows?: string[];
+  windowSmashingUnlocked?: boolean;
   accessibility: AccessibilitySettings;
 }
 
@@ -172,7 +184,10 @@ export type SfxName =
   | 'newspaper_press'
   | 'mission_complete'
   | 'postcard_pickup'
-  | 'chant';
+  | 'chant'
+  | 'glass_shatter'
+  | 'chalk_scrape'
+  | 'disguise_swap';
 
 export interface DirectorContext {
   playerPos: Vec2;

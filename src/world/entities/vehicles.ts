@@ -289,12 +289,42 @@ function mergeColoredGeos(
   return merged;
 }
 
+interface AmbientCabInternal {
+  x: number;
+  z: number;
+  heading: number;
+  speed: number;
+  maxSpeed: number;
+  wheelSpin: number;
+  waypointIdx: number;
+  waypoints: readonly Vec2[];
+  shadowIndex: number;
+  wheelStart: number;
+}
+
+const AMBIENT_CAB_LOOP_A: readonly Vec2[] = [
+  { x: -194, z: -194 },
+  { x: 194, z: -194 },
+  { x: 194, z: 194 },
+  { x: -194, z: 194 },
+];
+
+const AMBIENT_CAB_LOOP_B: readonly Vec2[] = [
+  { x: 194, z: 6 },
+  { x: -194, z: 6 },
+  { x: -194, z: -194 },
+  { x: 6, z: -194 },
+  { x: 6, z: 194 },
+  { x: 194, z: 194 },
+];
+
 export class VehicleManager {
   readonly root: THREE.Group;
 
   private readonly layout: CityLayout;
   private readonly tramLoopLength: number;
   private readonly vehicles: VehicleInternal[] = [];
+  private readonly ambientCabs: AmbientCabInternal[] = [];
   private readonly snapshots: VehicleSnapshot[] = [];
   private activeVehicle: VehicleInternal | null = null;
   private hornCooldown = 0;
@@ -304,6 +334,7 @@ export class VehicleManager {
   private readonly wheelInst: THREE.InstancedMesh;
   private readonly bikeBodyInst: THREE.InstancedMesh | null = null;
   private readonly tramBodyInst: THREE.InstancedMesh;
+  private readonly ambientCabInst: THREE.InstancedMesh;
 
   // Reusable scratch objects (zero per-frame allocations)
   private readonly dummy = new THREE.Object3D();
@@ -344,10 +375,11 @@ export class VehicleManager {
       }
     }
     const tramCount = 3;
-    totalWheels += tramCount * TRAM_WHEELS.length;
-    const totalVehicles = layout.vehicleSpawns.length + tramCount;
+    const ambientCabCount = 4;
+    totalWheels += tramCount * TRAM_WHEELS.length + ambientCabCount * CAR_WHEELS.length;
+    const totalVehicles = layout.vehicleSpawns.length + tramCount + ambientCabCount;
 
-    // 1. Contact shadows (1 draw call for all vehicles)
+    // 1. Contact shadows (1 draw call for all vehicles + ambient cabs)
     const shadowGeo = new THREE.PlaneGeometry(1, 1);
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = new THREE.MeshBasicMaterial({
@@ -617,6 +649,59 @@ export class VehicleManager {
       nextWheelIdx += TRAM_WHEELS.length;
     }
 
+    // 5. Ambient Cruising Edwardian Motor Cabs / Touring Cars (1 merged vertex-colored draw call for all 4!)
+    const cabBox = (w: number, h: number, d: number, x: number, y: number, z: number, color: number) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      g.translate(x, y, z);
+      return { geo: g, color };
+    };
+    const cabGeo = mergeColoredGeos([
+      cabBox(1.76, 0.48, 3.65, 0, 0.72, 0, 0x1e2636), // Navy-black chassis
+      cabBox(1.52, 0.56, 1.32, 0, 1.12, 1.02, 0x26344a), // Sculpted engine bonnet
+      cabBox(1.62, 1.02, 1.65, 0, 1.46, -0.58, 0x2a1f1d), // Enclosed passenger cabin
+      cabBox(1.68, 0.14, 1.75, 0, 2.02, -0.58, 0x161418), // Flat Edwardian cab roof
+      cabBox(1.48, 0.58, 1.1, 0, 1.52, -0.58, 0x9ec5db), // Glazed side windows
+      cabBox(1.36, 0.58, 0.18, 0, 1.02, 1.74, 0xd9a83c), // Brass radiator grille
+      cabBox(0.28, 0.28, 0.22, -0.62, 1.02, 1.78, 0xffe48a), // Glowing brass headlamps
+      cabBox(0.28, 0.28, 0.22, 0.62, 1.02, 1.78, 0xffe48a),
+      cabBox(0.28, 0.12, 2.9, -0.96, 0.64, 0, 0x191a1e), // Left/right running boards & fenders
+      cabBox(0.28, 0.12, 2.9, 0.96, 0.64, 0, 0x191a1e),
+      cabBox(0.32, 0.42, 0.95, -0.96, 0.88, 1.25, 0x191a1e),
+      cabBox(0.32, 0.42, 0.95, 0.96, 0.88, 1.25, 0x191a1e),
+      cabBox(0.32, 0.42, 0.95, -0.96, 0.88, -1.15, 0x191a1e),
+      cabBox(0.32, 0.42, 0.95, 0.96, 0.88, -1.15, 0x191a1e),
+    ]);
+    this.ambientCabInst = new THREE.InstancedMesh(cabGeo, vertexColorMat, ambientCabCount);
+    this.ambientCabInst.name = 'ambient_edwardian_cabs';
+    this.ambientCabInst.frustumCulled = false;
+    this.root.add(this.ambientCabInst);
+
+    const cabStarts: { waypoints: readonly Vec2[]; idx: number; maxSpeed: number }[] = [
+      { waypoints: AMBIENT_CAB_LOOP_A, idx: 0, maxSpeed: 9.5 },
+      { waypoints: AMBIENT_CAB_LOOP_A, idx: 2, maxSpeed: 10.2 },
+      { waypoints: AMBIENT_CAB_LOOP_B, idx: 0, maxSpeed: 9.2 },
+      { waypoints: AMBIENT_CAB_LOOP_B, idx: 3, maxSpeed: 9.8 },
+    ];
+    for (let i = 0; i < ambientCabCount; i += 1) {
+      const cfg = cabStarts[i];
+      const startPt = cfg.waypoints[cfg.idx];
+      const nextPt = cfg.waypoints[(cfg.idx + 1) % cfg.waypoints.length];
+      this.ambientCabs.push({
+        x: startPt.x,
+        z: startPt.z,
+        heading: Math.atan2(nextPt.x - startPt.x, nextPt.z - startPt.z),
+        speed: cfg.maxSpeed,
+        maxSpeed: cfg.maxSpeed,
+        wheelSpin: 0,
+        waypointIdx: (cfg.idx + 1) % cfg.waypoints.length,
+        waypoints: cfg.waypoints,
+        shadowIndex: nextShadowIdx,
+        wheelStart: nextWheelIdx,
+      });
+      nextShadowIdx += 1;
+      nextWheelIdx += CAR_WHEELS.length;
+    }
+
     this.syncAllVisuals();
   }
 
@@ -715,6 +800,7 @@ export class VehicleManager {
     dt: number,
     input: InputSnapshot,
     activeAlert: AlertStars,
+    playerPos?: Vec2,
   ): { hornTriggered?: SfxName } {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
     this.updateResult.hornTriggered = undefined;
@@ -751,8 +837,70 @@ export class VehicleManager {
       v.snapshot.occupied = v.occupied;
     }
 
+    this.updateAmbientCabs(safeDt, playerPos);
     this.syncAllVisuals();
     return this.updateResult;
+  }
+
+  private updateAmbientCabs(dt: number, playerPos?: Vec2): void {
+    if (dt <= 0) return;
+
+    for (let i = 0; i < this.ambientCabs.length; i += 1) {
+      const cab = this.ambientCabs[i];
+      const target = cab.waypoints[cab.waypointIdx];
+      const dx = target.x - cab.x;
+      const dz = target.z - cab.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist < 4.5) {
+        cab.waypointIdx = (cab.waypointIdx + 1) % cab.waypoints.length;
+      }
+
+      const desiredHeading = Math.atan2(dx, dz);
+      let dH = desiredHeading - cab.heading;
+      while (dH > Math.PI) dH -= Math.PI * 2;
+      while (dH < -Math.PI) dH += Math.PI * 2;
+      cab.heading += clamp(dH, -2.2 * dt, 2.2 * dt);
+
+      // Politely brake to 0 if player or another vehicle is within 10.5m ahead
+      let blocked = false;
+      const fx = Math.sin(cab.heading);
+      const fz = Math.cos(cab.heading);
+
+      if (playerPos) {
+        const px = playerPos.x - cab.x;
+        const pz = playerPos.z - cab.z;
+        const pDist = Math.hypot(px, pz);
+        if (pDist < 10.5 && px * fx + pz * fz > -1.5) {
+          blocked = true;
+        }
+      }
+      if (!blocked) {
+        for (let vIdx = 0; vIdx < this.vehicles.length; vIdx += 1) {
+          const v = this.vehicles[vIdx];
+          const vx = v.x - cab.x;
+          const vz = v.z - cab.z;
+          const vDist = Math.hypot(vx, vz);
+          if (vDist < 11.5 && vx * fx + vz * fz > 0) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+
+      const targetSpeed = blocked ? 0 : cab.maxSpeed;
+      const accel = blocked ? 18 : 7;
+      if (cab.speed < targetSpeed) {
+        cab.speed = Math.min(targetSpeed, cab.speed + accel * dt);
+      } else {
+        cab.speed = Math.max(targetSpeed, cab.speed - accel * dt);
+      }
+
+      const move = cab.speed * dt;
+      cab.x = clamp(cab.x + fx * move, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+      cab.z = clamp(cab.z + fz * move, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+      cab.wheelSpin += move / 0.38;
+    }
   }
 
   private updateTram(v: VehicleInternal, dt: number): void {
@@ -932,10 +1080,42 @@ export class VehicleManager {
       }
     }
 
+    // 4. Sync ambient cruising Edwardian motor cabs (body + shadow + spinning wheels)
+    for (let i = 0; i < this.ambientCabs.length; i += 1) {
+      const cab = this.ambientCabs[i];
+      const sinH = Math.sin(cab.heading);
+      const cosH = Math.cos(cab.heading);
+
+      dummy.rotation.order = 'YXZ';
+      dummy.position.set(cab.x, 0.035, cab.z);
+      dummy.rotation.set(0, cab.heading, 0);
+      dummy.scale.set(2.2, 1, 4.3);
+      dummy.updateMatrix();
+      this.shadowInst.setMatrixAt(cab.shadowIndex, dummy.matrix);
+
+      for (let w = 0; w < CAR_WHEELS.length; w += 1) {
+        const m = CAR_WHEELS[w];
+        const wx = cab.x + cosH * m.localX + sinH * m.localZ;
+        const wz = cab.z - sinH * m.localX + cosH * m.localZ;
+        dummy.position.set(wx, m.localY, wz);
+        dummy.rotation.set(cab.wheelSpin, cab.heading, 0);
+        dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
+        dummy.updateMatrix();
+        this.wheelInst.setMatrixAt(cab.wheelStart + w, dummy.matrix);
+      }
+
+      dummy.position.set(cab.x, 0, cab.z);
+      dummy.rotation.set(0, cab.heading, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this.ambientCabInst.setMatrixAt(i, dummy.matrix);
+    }
+
     this.shadowInst.instanceMatrix.needsUpdate = true;
     this.wheelInst.instanceMatrix.needsUpdate = true;
     if (this.bikeBodyInst) this.bikeBodyInst.instanceMatrix.needsUpdate = true;
     this.tramBodyInst.instanceMatrix.needsUpdate = true;
+    this.ambientCabInst.instanceMatrix.needsUpdate = true;
   }
 
   private buildMotorcarMesh(
@@ -945,24 +1125,68 @@ export class VehicleManager {
     const group = new THREE.Group();
     group.name = 'wspu_motorcar';
 
-    // Merged chassis + leather seat + brass radiator (1 draw call)
-    const chassisGeo = new THREE.BoxGeometry(1.78, 0.72, 3.65);
-    chassisGeo.translate(0, 0.86, 0);
-    const seatGeo = new THREE.BoxGeometry(1.56, 0.62, 0.92);
-    seatGeo.translate(0, 1.38, -0.78);
-    const brassGeo = new THREE.BoxGeometry(1.42, 0.66, 0.24);
-    brassGeo.translate(0, 1.02, 1.82);
+    const part = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      color: number,
+      rx = 0,
+    ) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      if (rx !== 0) g.rotateX(rx);
+      g.translate(x, y, z);
+      return { geo: g, color };
+    };
 
+    const WSPU_GREEN = 0x185c3a;
+    const DARK_GREEN = 0x104028;
+    const LEATHER = 0x5c341d;
+    const BRASS = 0xe0b243;
+    const LAMP_GLOW = 0xffe694;
+    const GLASS = 0x9fd0e6;
+    const IRON = 0x1f2126;
+
+    // Sculpted 1910 WSPU Open-Top Tourer (1 merged vertex-colored draw call!)
     const bodyMerged = mergeColoredGeos([
-      { geo: chassisGeo, color: 0x1b5e3c }, // WSPU deep green
-      { geo: seatGeo, color: 0x5c3721 }, // Tufted leather seat
-      { geo: brassGeo, color: 0xd9a83c }, // Brass grille & lamps
+      // Lower chassis tub & stepped open-top cabin walls
+      part(1.76, 0.56, 3.65, 0, 0.78, -0.05, WSPU_GREEN),
+      part(1.48, 0.54, 1.38, 0, 1.18, 1.06, DARK_GREEN), // Tapered engine bonnet
+      part(1.66, 0.36, 0.24, 0, 1.24, -1.72, WSPU_GREEN), // Rear deck backrest rail
+      // Running boards & curved Edwardian mudguard fenders over all 4 wheels
+      part(0.3, 0.1, 2.75, -0.98, 0.62, 0.05, IRON),
+      part(0.3, 0.1, 2.75, 0.98, 0.62, 0.05, IRON),
+      part(0.34, 0.4, 1.02, -0.98, 0.88, 1.28, IRON),
+      part(0.34, 0.4, 1.02, 0.98, 0.88, 1.28, IRON),
+      part(0.34, 0.4, 1.02, -0.98, 0.88, -1.18, IRON),
+      part(0.34, 0.4, 1.02, 0.98, 0.88, -1.18, IRON),
+      // Tufted leather bench seat & front bolsters
+      part(1.52, 0.58, 0.88, 0, 1.32, -0.88, LEATHER),
+      part(1.48, 0.28, 0.72, 0, 1.08, -0.08, LEATHER),
+      // Brass radiator grille, badge & twin glowing headlamps
+      part(1.36, 0.68, 0.22, 0, 1.04, 1.82, BRASS),
+      part(0.32, 0.32, 0.28, -0.62, 1.06, 1.88, BRASS),
+      part(0.32, 0.32, 0.28, 0.62, 1.06, 1.88, BRASS),
+      part(0.22, 0.22, 0.08, -0.62, 1.06, 2.02, LAMP_GLOW),
+      part(0.22, 0.22, 0.08, 0.62, 1.06, 2.02, LAMP_GLOW),
+      // Brass-framed Edwardian windscreen & slanted steering column
+      part(1.56, 0.52, 0.06, 0, 1.66, 0.36, GLASS),
+      part(1.62, 0.08, 0.09, 0, 1.94, 0.36, BRASS),
+      part(0.08, 0.56, 0.09, -0.78, 1.66, 0.36, BRASS),
+      part(0.08, 0.56, 0.09, 0.78, 1.66, 0.36, BRASS),
+      part(0.08, 0.62, 0.08, 0.38, 1.32, 0.24, BRASS, -0.45),
+      part(0.36, 0.07, 0.36, 0.38, 1.54, 0.04, LEATHER, -0.45),
+      // Rear-mounted Edwardian spare tyre
+      part(0.84, 0.84, 0.22, 0, 1.12, -1.94, IRON),
+      part(0.46, 0.46, 0.25, 0, 1.12, -1.94, BRASS),
     ]);
     group.add(new THREE.Mesh(bodyMerged, vertexColorMat));
 
     // Purple-White-Green WSPU campaign bunting wrapping both sides (1 draw call)
     const bunting = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.3, 2.75), buntingMat);
-    bunting.position.set(0, 0.95, -0.2);
+    bunting.position.set(0, 0.94, -0.2);
     group.add(bunting);
 
     return group;
@@ -975,18 +1199,58 @@ export class VehicleManager {
     const group = new THREE.Group();
     group.name = 'press_delivery_van';
 
-    // Merged cargo box + cab + brass radiator (1 draw call)
-    const cargoGeo = new THREE.BoxGeometry(1.94, 1.72, 2.85);
-    cargoGeo.translate(0, 1.48, -0.68);
-    const cabGeo = new THREE.BoxGeometry(1.76, 1.24, 1.5);
-    cabGeo.translate(0, 1.18, 1.32);
-    const radiatorGeo = new THREE.BoxGeometry(1.36, 0.65, 0.22);
-    radiatorGeo.translate(0, 1.0, 2.08);
+    const part = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      color: number,
+    ) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      g.translate(x, y, z);
+      return { geo: g, color };
+    };
 
+    const BURGUNDY = 0x521d43;
+    const DARK_CAB = 0x242830;
+    const BRASS = 0xe0b243;
+    const LAMP_GLOW = 0xffe694;
+    const GLASS = 0x9fd0e6;
+    const PAPER = 0xf5ecd6;
+    const TWINE = 0x6a1b9a;
+    const IRON = 0x1b1d22;
+
+    // Sculpted Fleet Press Delivery Van (1 merged vertex-colored draw call!)
     const bodyMerged = mergeColoredGeos([
-      { geo: cargoGeo, color: 0x4b1d3f }, // Press burgundy cargo
-      { geo: cabGeo, color: 0x26292e }, // Dark iron cab
-      { geo: radiatorGeo, color: 0xd9a83c }, // Brass radiator
+      // Main enclosed cargo box + rounded roof trim + cab
+      part(1.94, 1.72, 2.85, 0, 1.48, -0.68, BURGUNDY),
+      part(2.02, 0.14, 2.94, 0, 2.38, -0.68, DARK_CAB),
+      part(1.76, 1.24, 1.5, 0, 1.18, 1.32, DARK_CAB),
+      part(1.82, 0.14, 1.4, 0, 1.85, 1.26, DARK_CAB),
+      part(1.56, 0.56, 0.08, 0, 1.52, 2.04, GLASS), // Cab windscreen
+      // Brass radiator & twin glowing headlamps
+      part(1.36, 0.68, 0.22, 0, 1.0, 2.12, BRASS),
+      part(0.32, 0.32, 0.26, -0.66, 1.02, 2.16, BRASS),
+      part(0.32, 0.32, 0.26, 0.66, 1.02, 2.16, BRASS),
+      part(0.22, 0.22, 0.08, -0.66, 1.02, 2.3, LAMP_GLOW),
+      part(0.22, 0.22, 0.08, 0.66, 1.02, 2.3, LAMP_GLOW),
+      // Running boards & mudguard fenders
+      part(0.3, 0.1, 3.1, -1.06, 0.64, 0.05, IRON),
+      part(0.3, 0.1, 3.1, 1.06, 0.64, 0.05, IRON),
+      part(0.34, 0.42, 1.08, -1.06, 0.9, 1.48, IRON),
+      part(0.34, 0.42, 1.08, 1.06, 0.9, 1.48, IRON),
+      part(0.34, 0.42, 1.08, -1.06, 0.9, -1.42, IRON),
+      part(0.34, 0.42, 1.08, 1.06, 0.9, -1.42, IRON),
+      // Brass roof rack & stacked bundles of Votes for Women newspapers!
+      part(1.76, 0.08, 2.3, 0, 2.52, -0.68, BRASS),
+      part(0.68, 0.36, 0.82, -0.42, 2.72, -1.05, PAPER),
+      part(0.68, 0.36, 0.82, 0.42, 2.72, -1.05, PAPER),
+      part(0.72, 0.32, 0.78, 0.0, 2.7, -0.15, PAPER),
+      part(0.74, 0.08, 0.84, -0.42, 2.72, -1.05, TWINE),
+      part(0.74, 0.08, 0.84, 0.42, 2.72, -1.05, TWINE),
+      part(0.76, 0.08, 0.8, 0.0, 2.7, -0.15, TWINE),
     ]);
     group.add(new THREE.Mesh(bodyMerged, vertexColorMat));
 

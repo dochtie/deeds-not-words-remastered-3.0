@@ -17,7 +17,7 @@ import type {
   VehicleKind,
 } from '../types/game';
 import { CITY_LAYOUT, getDistrictAt } from '../world/cityData';
-import { M3_BANNER_STEP_IDS, MISSIONS } from '../data/missions';
+import { M3_BANNER_STEP_IDS, MINISTRY_WINDOWS, MISSIONS } from '../data/missions';
 import { POSTCARDS } from '../data/postcards';
 import { createArrestNewspaper, createMissionNewspaper } from '../data/newspapers';
 
@@ -57,8 +57,9 @@ const VALID_TOUCH_MODES: ReadonlySet<AccessibilitySettings['touchControls']> = n
 ]);
 
 const VALID_MISSION_IDS: ReadonlySet<MissionId> = new Set(MISSIONS.map((m) => m.id));
-const VALID_MISSION_SLOTS: ReadonlySet<MissionSlot> = new Set([1, 2, 3, 4, 5, 6]);
+const VALID_MISSION_SLOTS: ReadonlySet<MissionSlot> = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 const VALID_POSTCARD_IDS: ReadonlySet<string> = new Set(POSTCARDS.map((p) => p.id));
+const VALID_WINDOW_IDS: ReadonlySet<string> = new Set(MINISTRY_WINDOWS.map((w) => w.id));
 const MISSION_BY_ID: ReadonlyMap<MissionId, MissionDef> = new Map(MISSIONS.map((m) => [m.id, m]));
 
 function clampMeter(value: number, fallback = 0): number {
@@ -100,6 +101,8 @@ function createDefaultPersistedSave(): PersistedSaveV1 {
     collectedPostcards: [],
     arrestCount: 0,
     marchersRecruited: 0,
+    brokenWindows: [],
+    windowSmashingUnlocked: false,
     accessibility: {
       dyslexiaMode: false,
       readAloudEnabled: false,
@@ -131,6 +134,8 @@ function createDefaultGameState(saved?: PersistedSaveV1): GameState {
     collectedPostcards: [...base.collectedPostcards],
     arrestCount: base.arrestCount,
     marchersRecruited: base.marchersRecruited,
+    brokenWindows: [...(base.brokenWindows ?? [])],
+    windowSmashingUnlocked: Boolean(base.windowSmashingUnlocked),
     accessibility: { ...base.accessibility },
     screen: 'title',
     activeMissionId: null,
@@ -155,6 +160,9 @@ function freezeGameState(state: GameState): Readonly<GameState> {
   Object.freeze(state.completedSlots);
   Object.freeze(state.collectedPostcards);
   Object.freeze(state.bannerUnfurledIds);
+  if (state.brokenWindows) {
+    Object.freeze(state.brokenWindows);
+  }
   return Object.freeze(state);
 }
 
@@ -241,13 +249,13 @@ function parsePersistedSave(raw: string | null): PersistedSaveV1 | null {
   }
   const completedSlots = Array.from(completedSlotSet).sort((a, b) => a - b);
 
-  // Branch choices (slots 2 & 4)
-  const branchChoices: Partial<Record<2 | 4, 'suffragist' | 'suffragette'>> = {};
+  // Branch choices (slots 2, 4 & 6)
+  const branchChoices: Partial<Record<2 | 4 | 6, 'suffragist' | 'suffragette'>> = {};
   const rawBranches =
     obj.branchChoices && typeof obj.branchChoices === 'object' && !Array.isArray(obj.branchChoices)
       ? (obj.branchChoices as Record<string, unknown>)
       : {};
-  for (const slot of [2, 4] as const) {
+  for (const slot of [2, 4, 6] as const) {
     const val = rawBranches[String(slot)];
     if (val === 'suffragist' || val === 'suffragette') {
       branchChoices[slot] = val;
@@ -261,6 +269,10 @@ function parsePersistedSave(raw: string | null): PersistedSaveV1 | null {
     if (completedMissionSet.has('m4_suffragist')) branchChoices[4] = 'suffragist';
     else if (completedMissionSet.has('m4_suffragette')) branchChoices[4] = 'suffragette';
   }
+  if (!branchChoices[6]) {
+    if (completedMissionSet.has('m6_chalk_boycott')) branchChoices[6] = 'suffragist';
+    else if (completedMissionSet.has('m6_broken_pane')) branchChoices[6] = 'suffragette';
+  }
 
   // Collected postcards
   const collectedPostcardSet = new Set<string>();
@@ -272,6 +284,22 @@ function parsePersistedSave(raw: string | null): PersistedSaveV1 | null {
     }
   }
   const collectedPostcards = Array.from(collectedPostcardSet);
+
+  // Broken Ministry windows (1912 campaign + Free-Roam)
+  const brokenWindowSet = new Set<string>();
+  if (Array.isArray(obj.brokenWindows)) {
+    for (const item of obj.brokenWindows) {
+      if (typeof item === 'string' && VALID_WINDOW_IDS.has(item)) {
+        brokenWindowSet.add(item);
+      }
+    }
+  }
+  const brokenWindows = Array.from(brokenWindowSet);
+  const windowSmashingUnlocked =
+    Boolean(obj.windowSmashingUnlocked) ||
+    brokenWindows.length > 0 ||
+    completedMissionSet.has('m6_broken_pane') ||
+    completedSlotSet.has(6);
 
   // Counters
   const arrestCount = typeof obj.arrestCount === 'number' ? clampNonNegativeInt(obj.arrestCount) : 0;
@@ -317,6 +345,8 @@ function parsePersistedSave(raw: string | null): PersistedSaveV1 | null {
     collectedPostcards,
     arrestCount,
     marchersRecruited,
+    brokenWindows,
+    windowSmashingUnlocked,
     accessibility,
   };
 }
@@ -384,6 +414,8 @@ export class GameStore {
       collectedPostcards: [...this.state.collectedPostcards],
       arrestCount: this.state.arrestCount,
       marchersRecruited: this.state.marchersRecruited,
+      brokenWindows: [...(this.state.brokenWindows ?? [])],
+      windowSmashingUnlocked: Boolean(this.state.windowSmashingUnlocked),
       accessibility: { ...this.state.accessibility },
     };
     try {
@@ -520,7 +552,12 @@ export class GameStore {
   }
 
   startMission(id: MissionId): void {
-    if (!MISSION_BY_ID.has(id)) return;
+    const mission = MISSION_BY_ID.get(id);
+    if (!mission) return;
+    const shouldUnlockWindows =
+      Boolean(this.state.windowSmashingUnlocked) ||
+      id === 'm6_broken_pane' ||
+      mission.slot > 6;
     this.setState({
       ...this.state,
       activeMissionId: id,
@@ -528,7 +565,36 @@ export class GameStore {
       stepProgress: 0,
       alertStars: 0,
       heatCooldownSec: 0,
+      windowSmashingUnlocked: shouldUnlockWindows,
     });
+    if (shouldUnlockWindows && !this.state.windowSmashingUnlocked) {
+      this.persist();
+    }
+    this.notify();
+  }
+
+  recordBrokenWindow(id: string): boolean {
+    const existing = this.state.brokenWindows ?? [];
+    if (!VALID_WINDOW_IDS.has(id) || existing.includes(id)) {
+      return false;
+    }
+    this.setState({
+      ...this.state,
+      brokenWindows: [...existing, id],
+      windowSmashingUnlocked: true,
+    });
+    this.persist();
+    this.notify();
+    return true;
+  }
+
+  unlockWindowSmashing(): void {
+    if (this.state.windowSmashingUnlocked) return;
+    this.setState({
+      ...this.state,
+      windowSmashingUnlocked: true,
+    });
+    this.persist();
     this.notify();
   }
 
@@ -600,11 +666,14 @@ export class GameStore {
 
     const branchChoices = { ...this.state.branchChoices };
     if (
-      (mission.slot === 2 || mission.slot === 4) &&
+      (mission.slot === 2 || mission.slot === 4 || mission.slot === 6) &&
       (mission.path === 'suffragist' || mission.path === 'suffragette')
     ) {
       branchChoices[mission.slot] = mission.path;
     }
+
+    const windowSmashingUnlocked =
+      Boolean(this.state.windowSmashingUnlocked) || mission.slot >= 6;
 
     const publicSupport = isFirstCompletion
       ? clampMeter(this.state.publicSupport + mission.rewardSupport, this.state.publicSupport)
@@ -620,6 +689,7 @@ export class GameStore {
       completedMissions,
       completedSlots,
       branchChoices,
+      windowSmashingUnlocked,
       activeMissionId: null,
       activeStepIndex: 0,
       stepProgress: 0,
@@ -744,13 +814,18 @@ export class GameStore {
 
   getCampaignProfile(): CampaignProfile {
     const diff = this.state.publicSupport - this.state.pressCoverage;
-    const m2 = this.state.branchChoices[2];
-    const m4 = this.state.branchChoices[4];
+    const choices = [
+      this.state.branchChoices[2],
+      this.state.branchChoices[4],
+      this.state.branchChoices[6],
+    ];
+    const suffragistCount = choices.filter((c) => c === 'suffragist').length;
+    const suffragetteCount = choices.filter((c) => c === 'suffragette').length;
 
-    if (diff >= 15 || (m2 === 'suffragist' && m4 === 'suffragist' && diff > 0)) {
+    if (diff >= 15 || (suffragistCount >= 2 && suffragetteCount === 0 && diff > 0)) {
       return 'suffragist';
     }
-    if (diff <= -15 || (m2 === 'suffragette' && m4 === 'suffragette' && diff < 0)) {
+    if (diff <= -15 || (suffragetteCount >= 2 && suffragistCount === 0 && diff < 0)) {
       return 'suffragette';
     }
     return 'balanced';

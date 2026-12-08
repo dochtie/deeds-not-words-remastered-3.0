@@ -355,7 +355,7 @@ export class HudController {
 
     const keyHint = document.createElement('div');
     keyHint.className = 'dnw-key-hint';
-    keyHint.textContent = 'WASD Move • F Vehicle • E Act • Space Chant';
+    keyHint.textContent = 'WASD Move • F Vehicle • E Act • G Flyers • C Chalk • Space Chant';
 
     minimapDock.append(minimapFrame, keyHint);
 

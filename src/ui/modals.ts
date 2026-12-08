@@ -48,8 +48,12 @@ const TEACHER_JUMP_SPECS: readonly TeacherJumpSpec[] = [
   { id: 'm3_deeds_on_skyline', testId: 'teacher-jump-m3', shortLabel: 'M3: Skyline Banners', pathTone: 'gold' },
   { id: 'm4_suffragist', testId: 'teacher-jump-m4a', shortLabel: 'M4A: Guilds & Tea Rooms', pathTone: 'green' },
   { id: 'm4_suffragette', testId: 'teacher-jump-m4b', shortLabel: 'M4B: Pillar-Box Raid', pathTone: 'purple' },
-  { id: 'm5_breaking_cordon', testId: 'teacher-jump-m5', shortLabel: 'M5: Breaking Cordon', pathTone: 'gold' },
-  { id: 'm6_grand_march', testId: 'teacher-jump-m6', shortLabel: 'M6: Grand March Finale', pathTone: 'gold' },
+  { id: 'm5_census_boycott', testId: 'teacher-jump-m5-census', shortLabel: 'M5: 1911 Census Vigil', pathTone: 'gold' },
+  { id: 'm6_chalk_boycott', testId: 'teacher-jump-m6a-chalk', shortLabel: 'M6A: Chalk & Boycott', pathTone: 'green' },
+  { id: 'm6_broken_pane', testId: 'teacher-jump-m6b-pane', shortLabel: 'M6B: Broken Pane (1912)', pathTone: 'purple' },
+  { id: 'm7_underground_press', testId: 'teacher-jump-m7-press', shortLabel: 'M7: Underground Press', pathTone: 'gold' },
+  { id: 'm5_breaking_cordon', testId: 'teacher-jump-m5', shortLabel: 'M8: Breaking Cordon', pathTone: 'gold' },
+  { id: 'm6_grand_march', testId: 'teacher-jump-m6', shortLabel: 'M9: Grand March Finale', pathTone: 'gold' },
 ];
 
 const PROFILE_COPY: Readonly<
@@ -217,7 +221,7 @@ export class ModalController {
     const controlsStrip = createElement(
       'div',
       'dnw-title-controls-strip',
-      'WASD / Arrows: Move  •  F: Borrow Vehicle / Tram  •  E: Interact  •  Space: Chant / Horn  •  R: Gramophone  •  M: Mute  •  P: Postcards  •  Esc: Pause',
+      'WASD: Move  •  F: Vehicle / Tram  •  E: Act  •  G: Toss Flyers  •  C: Chalk Slogan  •  Space: Chant / Horn  •  R: Radio  •  M: Mute  •  Esc: Pause',
     );
 
     artCol.append(titleHeader, splashWrap, controlsStrip);
@@ -1006,7 +1010,7 @@ export class ModalController {
     const progressSummary = createElement(
       'div',
       'dnw-pause-summary',
-      `Progress: ${state.completedSlots.length}/6 Mission Slots • Postcards: ${state.collectedPostcards.length}/12 • Support: ${state.publicSupport}% • Press: ${state.pressCoverage}%`,
+      `Progress: ${state.completedSlots.length}/9 Mission Slots • Postcards: ${state.collectedPostcards.length}/12 • Support: ${state.publicSupport}% • Press: ${state.pressCoverage}%`,
     );
 
     leftCol.append(toggleDyslexia, toggleMute, touchBtn, progressSummary);
