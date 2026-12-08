@@ -92,15 +92,15 @@ export function createMissionNewspaper(
       headline = 'PEACEFUL PETITIONERS WIN OVER MARKET SQUARE!';
       subheadline =
         'Ten new signatures from Princes Gardens and a stirring Soapbox speech draw warm applause.';
-      body = `Addressing a respectful crowd from the Market Square Soapbox Podium, suffragist speakers explained why Scottish and UK women deserve an equal voice in Parliament — earning cheers without a single police whistle blown. ${editorial}`;
+      body = `Addressing a respectful crowd from the Market Square Soapbox Podium, suffragist speakers explained why Scottish and UK women deserve an equal voice in Parliament — earning cheers (plus a warm letter of backing from Wallyford schoolmaster Mr Williams!) without a single police whistle blown. ${editorial}`;
       break;
 
     case 'm2_suffragette':
-      dateLine = 'PARLIAMENT SQUARE — NOVEMBER 1909';
-      headline = 'MP SPEECH INTERRUPTED — DEEDS NOT WORDS!';
+      dateLine = 'HOUSES OF PARLIAMENT — NOVEMBER 1909';
+      headline = 'PARLIAMENT CHAMBER INTERRUPTED — DEEDS NOT WORDS!';
       subheadline =
-        'WSPU open-top motorcar arrives at Parliament Square before a nimble getaway past Bobbies.';
-      body = `Reporters scrambled for their notebooks when a campaigner aboard the WSPU 1910 Motorcar used a megaphone to question a Cabinet MP on women's voting rights, sparking a dramatic chase across town. ${editorial}`;
+        'Campaigner enters the House of Commons Strangers\' Gallery to question the Cabinet MP before a nimble getaway!';
+      body = `Reporters in the Westminster press gallery scrambled for their notebooks when a campaigner stepped right inside the Houses of Parliament Debating Chamber and boldly asked the Cabinet MP when Scottish and British women would win the vote! ${editorial}`;
       break;
 
     case 'm3_deeds_on_skyline':
@@ -131,7 +131,7 @@ export function createMissionNewspaper(
       headline = 'NO VOTE, NO CENSUS! ALL-NIGHT VIGIL IN PRINCES GARDENS!';
       subheadline =
         'Hundreds of Scottish and UK women boycott the official household count under glowing gaslamps.';
-      body = `From WSPU Tea Rooms to Royal Mile boarding houses, women left their doors empty on Census Night and gathered peacefully at Princes Gardens Bandstand chanting "If women do not count, neither shall they be counted!" ${editorial}`;
+      body = `From the cosy WSPU Tea Rooms parlor to Royal Mile boarding houses, women left their doors empty on Census Night and gathered peacefully at Princes Gardens Bandstand chanting "If women do not count, neither shall they be counted!" ${editorial}`;
       break;
 
     case 'm6_chalk_boycott':
@@ -139,7 +139,7 @@ export function createMissionNewspaper(
       headline = 'PAVEMENT CHALK & BOYCOTT RALLY WIN OVER CITIZENS!';
       subheadline =
         'Bold "VOTES FOR WOMEN!" chalk slogans brighten four city squares ahead of a packed Market Square rally.';
-      body = `Morning commuters stepped across neat white-and-purple chalk announcements calling for equal votes. Many readers praised Dr Elsie Inglis's lawful suffragist tactics for winning hearts and minds peacefully. ${editorial}`;
+      body = `Morning commuters stepped across neat white-and-purple chalk announcements calling for equal votes. Local teacher Mr Williams and readers across East Lothian praised Dr Elsie Inglis's lawful suffragist tactics for winning hearts and minds peacefully. ${editorial}`;
       break;
 
     case 'm6_broken_pane':
@@ -154,8 +154,8 @@ export function createMissionNewspaper(
       dateLine = 'FLEET PRESS & ROYAL MILE — SPRING 1913';
       headline = 'THE UNDERGROUND PRESS RAINS LEAFLETS FROM THE TRAM!';
       subheadline =
-        'Rescued copper plates print a secret Royal Mile edition before fluttering leaflets blanket Princes Parade.';
-      body = `Despite police patrols around Fleet Press, volunteers smuggled the printing plates to a hidden Royal Mile cellar, ran off thousands of fresh copies, and showered cheering crowds from the upper deck of a Double-Decker Tram! ${editorial}`;
+        'Rescued copper plates print a secret Royal Mile cellar edition before fluttering leaflets blanket Princes Parade.';
+      body = `Despite police patrols around Fleet Press, volunteers smuggled the printing plates into a hidden Royal Mile cellar, inked the cast-iron rotary press, and showered cheering crowds from the upper deck of a Double-Decker Tram! ${editorial}`;
       break;
 
     case 'm5_breaking_cordon':
@@ -175,7 +175,7 @@ export function createMissionNewspaper(
       } else {
         headline = 'UNITED MOVEMENT MARCHES FOR VOTES FOR WOMEN!';
       }
-      subheadline = `${state.marchersRecruited} marchers parade from Assembly Arch through Princes Parade and Market Square to deliver the Petition!`;
+      subheadline = `${state.marchersRecruited} marchers (including the Wallyford P7 delegation!) parade to Parliament to deliver the Petition!`;
       body = `Bands played The March of the Women as ${state.marchersRecruited} banner-bearers and newly recruited citizens paraded peacefully past Inspector MacLeod's final cordon to present the Women's Suffrage Petition on the steps of Parliament. ${editorial}`;
       editionNote = `Grand March Finale • Marchers: ${state.marchersRecruited} • Support: ${state.publicSupport}% • Press: ${state.pressCoverage}% • Postcards: ${postcardCount}/12 • ${bailNote}`;
       break;
@@ -194,6 +194,25 @@ export function createMissionNewspaper(
     posterAsset,
     supportDelta: mission.rewardSupport,
     pressDelta: mission.rewardPress,
+  };
+}
+
+export function createMrWilliamsNewspaper(
+  state: Readonly<GameState>,
+): NewspaperIssue {
+  return {
+    id: `mr_williams_special_${state.completedMissions.length}`,
+    variant: 'mission',
+    masthead: 'THE WALLYFORD & EDINBURGH CHRONICLE',
+    dateLine: 'EAST LOTHIAN & EDINBURGH — SPECIAL EXTRA EDITION',
+    headline: 'LOCAL TEACHER MR WILLIAMS SUPPORTS SUFFRAGIST MOVEMENT!',
+    subheadline:
+      'Well-known Wallyford Primary P7 schoolmaster signs Dr Elsie Inglis\'s petition and inspires young citizens to debate equal voting rights.',
+    body: `Crowds along Princes Parade broke into warm applause today when local teacher Mr Williams stepped out of Dr Elsie Inglis's Bookshop to add his signature to the Scottish Women's Suffrage Petition. Speaking to our correspondent between marking P7 jotters, Mr Williams declared: "Every young citizen in Wallyford deserves to see how ordinary people stood up for fairness with courage, kindness, and teamwork — Deeds, Not Words!" Extra copies are already flying off the Wallyford newsstands!`,
+    editionNote: `Hidden Classroom Extra • Support: ${state.publicSupport}% • Press: ${state.pressCoverage}% • Wallyford P7 Special`,
+    posterAsset: './assets/art/portrait_mr_williams.png',
+    supportDelta: 3,
+    pressDelta: 2,
   };
 }
 

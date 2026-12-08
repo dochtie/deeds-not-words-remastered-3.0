@@ -399,7 +399,7 @@ export const MISSIONS: readonly MissionDef[] = [
       {
         id: 'm2b_s3_megaphone',
         kind: 'interact_point',
-        instruction: "Interrupt the MP's speech via megaphone (press E) — triggers 2-star Constable Alert!",
+        instruction: "Enter the Houses of Parliament Debating Chamber (press E) to interrupt the MP's speech!",
         district: 'parliament_square',
         interactPos: ensureClearPos(CITY_LAYOUT.mpStagePos.x, CITY_LAYOUT.mpStagePos.z, 'parliament_square'),
         radius: 10,
@@ -407,6 +407,7 @@ export const MISSIONS: readonly MissionDef[] = [
         supportDelta: 2,
         pressDelta: 8,
         beaconColor: 'purple',
+        indoorScene: 'parliament',
       },
       {
         id: 'm2b_s4_escape_chase',
@@ -692,13 +693,14 @@ export const MISSIONS: readonly MissionDef[] = [
       {
         id: 'm5c_s1_tearooms',
         kind: 'interact_point',
-        instruction: 'Invite the WSPU Tea Rooms members to join the 1911 Census Boycott (press E).',
+        instruction: 'Enter the WSPU Tea Rooms Parlor (press E) to plan the 1911 Census Boycott!',
         district: 'wspu_hq',
         interactPos: safeHousePos('wspu_tea_rooms'),
         radius: 9,
         supportDelta: 2,
         pressDelta: 1,
         beaconColor: 'gold',
+        indoorScene: 'tea_rooms',
       },
       {
         id: 'm5c_s2_bookshop',
@@ -971,7 +973,7 @@ export const MISSIONS: readonly MissionDef[] = [
       {
         id: 'm7_s3_run_press',
         kind: 'interact_point',
-        instruction: 'Reach the secret Royal Mile Cellar and run the underground printing press (press E).',
+        instruction: 'Enter the secret Royal Mile Printing Cellar (press E) to run the underground press!',
         district: 'royal_mile',
         interactPos: ensureClearPos(-110, 198, 'royal_mile'),
         radius: 11,
@@ -980,6 +982,7 @@ export const MISSIONS: readonly MissionDef[] = [
         beaconColor: 'gold',
         requiresTimingBar: true,
         timingLabel: 'Run the Secret Printing Press!',
+        indoorScene: 'press_cellar',
       },
       {
         id: 'm7_s4_board_tram',

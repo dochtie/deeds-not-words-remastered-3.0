@@ -25,6 +25,20 @@ export interface ActiveStreetEvent {
 
 export const STREET_EVENTS: readonly StreetEventDef[] = [
   {
+    id: 'evt_williams_petition',
+    title: "Mr Williams's Wallyford Petition Table",
+    district: 'princes_parade',
+    districtLabel: 'Princes Parade',
+    pos: { x: -186, z: -185 },
+    radius: 10,
+    action: 'interact',
+    prompt: "[E] Sign Mr Williams's Wallyford Primary Suffrage Petition!",
+    announceToast: 'LIVE EVENT: Local teacher Mr Williams opened a Wallyford Petition Table on Princes Parade!',
+    completeToast: 'Mr Williams cheers on Wallyford P7! Extra signatures added (+4% Support, +2% Press)!',
+    supportDelta: 4,
+    pressDelta: 2,
+  },
+  {
     id: 'evt_chalk_princes',
     title: 'Pavement Chalking Brigade',
     district: 'princes_parade',
