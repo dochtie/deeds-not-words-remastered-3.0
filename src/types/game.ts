@@ -1,0 +1,256 @@
+export type Vec2 = { x: number; z: number };
+export type Vec3 = { x: number; y: number; z: number };
+
+export type DistrictId =
+  | 'princes_parade'
+  | 'fleet_press'
+  | 'wspu_hq'
+  | 'market_square'
+  | 'royal_mile'
+  | 'parliament_square';
+
+export type LandmarkId =
+  | 'parliament_palace'
+  | 'princes_monument'
+  | 'market_clocktower'
+  | 'fleet_press_hall'
+  | 'wspu_hq'
+  | 'bookshop'
+  | 'assembly_arch'
+  | 'calton_bail_house';
+
+export type CharacterPortraitId = 'pankhurst' | 'inglis' | 'dunlop' | 'macleod';
+export type TacticsPath = 'suffragist' | 'suffragette' | 'joint';
+export type CampaignProfile = 'suffragist' | 'balanced' | 'suffragette';
+export type AlertStars = 0 | 1 | 2 | 3 | 4 | 5;
+export type VehicleKind = 'bicycle' | 'motorcar' | 'delivery_van' | 'tram';
+export type RadioStation = 'march_of_women' | 'edwardian_ragtime' | 'city_ambience' | 'off';
+export type ScreenMode =
+  | 'title'
+  | 'playing'
+  | 'briefing'
+  | 'newspaper'
+  | 'scrapbook'
+  | 'report'
+  | 'pause';
+
+export type SashColor = 'wspu_tricolour' | 'suffragist_r_w_g' | 'scottish_tartan';
+export type OutfitStyle = 'coat_hat' | 'blouse_boater' | 'tweed_cap';
+
+export interface PlayerCustomization {
+  sashColor: SashColor;
+  outfitStyle: OutfitStyle;
+}
+
+export interface AccessibilitySettings {
+  dyslexiaMode: boolean;
+  readAloudEnabled: boolean;
+  muted: boolean;
+  touchControls: 'auto' | 'on' | 'off';
+  noArrestMode: boolean; // Teacher ASN / Explorer mode
+  freeRoamMode: boolean; // Teacher Free-Roam toggle
+}
+
+export type MissionId =
+  | 'm1_hot_off_press'
+  | 'm2_suffragist'
+  | 'm2_suffragette'
+  | 'm3_deeds_on_skyline'
+  | 'm4_suffragist'
+  | 'm4_suffragette'
+  | 'm5_breaking_cordon'
+  | 'm6_grand_march';
+
+export type MissionSlot = 1 | 2 | 3 | 4 | 5 | 6;
+
+export type MissionStepKind =
+  | 'enter_vehicle'
+  | 'reach_location'
+  | 'interact_point'
+  | 'rally_citizens'
+  | 'escape_heat'
+  | 'chant_challenge'
+  | 'grand_march_checkpoint';
+
+export interface MissionStep {
+  id: string;
+  kind: MissionStepKind;
+  instruction: string;
+  district: DistrictId;
+  interactPos: Vec2;
+  visualPos?: Vec3;
+  radius: number;
+  requiredCount?: number;
+  requiredVehicle?: VehicleKind;
+  alertOnComplete?: AlertStars;
+  supportDelta?: number;
+  pressDelta?: number;
+  beaconColor: 'green' | 'purple' | 'gold';
+}
+
+export interface MissionDef {
+  id: MissionId;
+  slot: MissionSlot;
+  title: string;
+  subtitle: string;
+  path: TacticsPath;
+  giver: CharacterPortraitId;
+  giverName: string;
+  briefingLines: string[];
+  historicalNote: string;
+  startPos: Vec2;
+  steps: MissionStep[];
+  rewardSupport: number;
+  rewardPress: number;
+  newspaperKey: string;
+}
+
+export interface PostcardDef {
+  id: string;
+  number: number; // 1..12
+  title: string;
+  year: string;
+  district: DistrictId;
+  position: Vec2;
+  summary: string;
+  quote: string;
+  attribution: string;
+}
+
+export interface NewspaperIssue {
+  id: string;
+  variant: 'mission' | 'arrest' | 'finale';
+  masthead: string;
+  dateLine: string;
+  headline: string;
+  subheadline: string;
+  body: string;
+  editionNote: string;
+  posterAsset: string;
+  supportDelta: number;
+  pressDelta: number;
+}
+
+export interface PersistedSaveV1 {
+  version: 1;
+  customization: PlayerCustomization;
+  publicSupport: number; // 0..100
+  pressCoverage: number; // 0..100
+  completedMissions: MissionId[];
+  completedSlots: MissionSlot[];
+  branchChoices: Partial<Record<2 | 4, 'suffragist' | 'suffragette'>>;
+  collectedPostcards: string[];
+  arrestCount: number;
+  marchersRecruited: number;
+  accessibility: AccessibilitySettings;
+}
+
+export interface GameState extends PersistedSaveV1 {
+  screen: ScreenMode;
+  activeMissionId: MissionId | null;
+  activeStepIndex: number;
+  stepProgress: number;
+  alertStars: AlertStars;
+  heatCooldownSec: number; // 0..12s break-LOS timer
+  radioStation: RadioStation;
+  activeVehicleId: string | null;
+  activeVehicleKind: VehicleKind | null;
+  currentDistrict: DistrictId;
+  inSafeHouse: boolean;
+  bannerUnfurledIds: string[];
+}
+
+export type SfxName =
+  | 'whistle'
+  | 'tram_bell'
+  | 'car_horn'
+  | 'bike_bell'
+  | 'leaflet'
+  | 'megaphone'
+  | 'crowd_cheer'
+  | 'banner_unfurl'
+  | 'newspaper_press'
+  | 'mission_complete'
+  | 'postcard_pickup'
+  | 'chant';
+
+export interface DirectorContext {
+  playerPos: Vec2;
+  activeVehicleKind: VehicleKind | null;
+  interactPressed: boolean;
+  chantPressed: boolean;
+  nearbyCitizenCount: number;
+  bobbyHasLOS: boolean;
+  dt: number;
+}
+
+export interface DirectorEvent {
+  type:
+    | 'step_progress'
+    | 'step_complete'
+    | 'mission_complete'
+    | 'alert_escalated'
+    | 'alert_cleared'
+    | 'banner_unfurled'
+    | 'citizen_rallied'
+    | 'chant_pulse'
+    | 'sfx';
+  sfx?: SfxName;
+  bannerId?: string;
+  missionId?: MissionId;
+  newspaper?: NewspaperIssue;
+  toast?: string;
+}
+
+export interface VehicleSnapshot {
+  id: string;
+  kind: VehicleKind;
+  x: number;
+  z: number;
+  heading: number;
+  speed: number;
+  occupied: boolean;
+}
+
+export interface MinimapNpcBlip {
+  x: number;
+  z: number;
+  kind: 'bobby' | 'macleod' | 'marcher' | 'black_maria';
+  alerted: boolean;
+}
+
+export interface MinimapFrameData {
+  playerX: number;
+  playerZ: number;
+  playerHeading: number;
+  waypoint: { x: number; z: number; color: 'green' | 'purple' | 'gold' } | null;
+  vehicles: readonly VehicleSnapshot[];
+  npcs: readonly MinimapNpcBlip[];
+  uncollectedPostcards: readonly PostcardDef[];
+}
+
+export interface TelemetrySnapshot {
+  readonly screen: ScreenMode;
+  readonly paused: boolean;
+  readonly playerPos: Readonly<Vec2>;
+  readonly currentDistrict: DistrictId;
+  readonly activeVehicleKind: VehicleKind | null;
+  readonly publicSupport: number;
+  readonly pressCoverage: number;
+  readonly alertStars: AlertStars;
+  readonly arrestCount: number;
+  readonly activeMissionId: MissionId | null;
+  readonly activeStepIndex: number;
+  readonly stepProgress: number;
+  readonly completedSlots: readonly MissionSlot[];
+  readonly collectedPostcardsCount: number;
+  readonly marchersRecruited: number;
+  readonly radioStation: RadioStation;
+  readonly muted: boolean;
+  readonly dyslexiaMode: boolean;
+  readonly noArrestMode: boolean;
+  readonly freeRoamMode: boolean;
+  readonly fps: number;
+  readonly drawCalls: number;
+  readonly webglOk: boolean;
+}

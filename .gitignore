@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.DS_Store
+*.local
+coverage/
+.vitest/
+playwright-report/
+test-results/
+e2e/screenshots/
+.agents/

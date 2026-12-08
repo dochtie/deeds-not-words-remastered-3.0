@@ -1,0 +1,1114 @@
+import './styles/main.css';
+import * as THREE from 'three';
+
+import type {
+  AccessibilitySettings,
+  DirectorContext,
+  MinimapFrameData,
+  MissionDef,
+  MissionId,
+  MissionStep,
+  NewspaperIssue,
+  PlayerCustomization,
+  PostcardDef,
+  RadioStation,
+  SfxName,
+  Vec2,
+  Vec3,
+  VehicleKind,
+} from './types/game';
+
+import {
+  CITY_LAYOUT,
+  findNearestSafePoint,
+  getDistrictAt,
+} from './world/cityData';
+import {
+  MISSIONS,
+  getAlternateBranch,
+  getMissionById,
+} from './data/missions';
+import { POSTCARDS } from './data/postcards';
+import { GameStore } from './state/store';
+import { MissionDirector } from './core/missionDirector';
+
+import { createProceduralTextures } from './world/textures';
+import { buildEdwardianCity } from './world/cityBuilder';
+import { createWorldMarkers } from './world/markers';
+
+import { InputManager } from './core/input';
+import { PlayerController } from './world/entities/player';
+import { VehicleManager } from './world/entities/vehicles';
+import { NpcManager } from './world/entities/npcs';
+
+import { SoundEngine } from './audio/soundEngine';
+
+import { ReadAloudController } from './ui/tts';
+import { MinimapRenderer } from './ui/minimap';
+import { HudController } from './ui/hud';
+import { ModalController } from './ui/modals';
+
+import { installReadOnlyTelemetry } from './core/telemetry';
+
+const MAX_DT_SEC = 0.05;
+const VEHICLE_INTERACT_RADIUS_M = 5.5;
+const MISSION_BEACON_INTERACT_RADIUS_M = 7.0;
+const POSTCARD_AUTO_PICKUP_RADIUS_M = 3.2;
+const POSTCARD_INTERACT_PICKUP_RADIUS_M = 4.6;
+
+const RADIO_TOAST_LABELS: Readonly<Record<RadioStation, string>> = {
+  march_of_women: 'Gramophone: The March of the Women (1911)',
+  edwardian_ragtime: 'Gramophone: Edwardian Ragtime',
+  city_ambience: 'Gramophone: Edwardian Street Ambience',
+  off: 'Gramophone: Off',
+};
+
+const VEHICLE_LABELS: Readonly<Record<VehicleKind, string>> = {
+  bicycle: 'Safety Bicycle',
+  motorcar: 'WSPU Motorcar',
+  delivery_van: 'Press Delivery Van',
+  tram: 'Double-Decker Tram',
+};
+
+function dist2D(ax: number, az: number, bx: number, bz: number): number {
+  return Math.hypot(ax - bx, az - bz);
+}
+
+function vehicleMountSfx(kind: VehicleKind): SfxName {
+  if (kind === 'bicycle') return 'bike_bell';
+  if (kind === 'tram') return 'tram_bell';
+  return 'car_horn';
+}
+
+function resolveMissionBeaconColor(mission: MissionDef): 'green' | 'purple' | 'gold' {
+  if (mission.path === 'suffragist') return 'green';
+  if (mission.path === 'suffragette') return 'purple';
+  return 'gold';
+}
+
+function computeMissionLandingPos(mission: MissionDef): Vec2 {
+  const firstStep = mission.steps[0];
+  if (!firstStep) {
+    return findNearestSafePoint(mission.startPos.x, mission.startPos.z, 0.9, 0);
+  }
+  if (firstStep.kind === 'enter_vehicle') {
+    // Land beside the depot vehicle so player is clear of its hull yet well inside [F] range
+    return findNearestSafePoint(
+      firstStep.interactPos.x + 1.9,
+      firstStep.interactPos.z,
+      0.9,
+      0,
+    );
+  }
+  return findNearestSafePoint(firstStep.interactPos.x, firstStep.interactPos.z, 0.9, 0);
+}
+
+function bootstrap(): void {
+  const canvasWrap = document.getElementById('game-canvas-wrap');
+  const hudRoot = document.getElementById('hud-root');
+  const modalRoot = document.getElementById('modal-root');
+
+  if (!canvasWrap || !hudRoot || !modalRoot) {
+    throw new Error('Missing required #game-canvas-wrap, #hud-root, or #modal-root mount.');
+  }
+
+  // 1. Core State, Director, Audio & Read-Aloud TTS
+  const store = new GameStore();
+  const director = new MissionDirector(store);
+  const soundEngine = new SoundEngine();
+  const tts = new ReadAloudController();
+
+  // Sync initial accessibility & audio settings from persisted save
+  const initialState = store.getState();
+  document.body.classList.toggle('dyslexia-mode', initialState.accessibility.dyslexiaMode);
+  soundEngine.setMuted(initialState.accessibility.muted);
+  soundEngine.setStation(initialState.radioStation);
+
+  // 2. Three.js Scene, Camera & Chromebook-Safe WebGLRenderer
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xe8d5b5);
+  scene.fog = new THREE.Fog(0xe8d5b5, 110, 290);
+
+  const initWidth = Math.max(1, canvasWrap.clientWidth || window.innerWidth || 1280);
+  const initHeight = Math.max(1, canvasWrap.clientHeight || window.innerHeight || 720);
+  const camera = new THREE.PerspectiveCamera(58, initWidth / initHeight, 0.5, 340);
+
+  let renderer: THREE.WebGLRenderer | null = null;
+  let canvasEl: HTMLCanvasElement;
+  let webglOk = false;
+
+  try {
+    renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.shadowMap.enabled = false;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.setSize(initWidth, initHeight, false);
+
+    canvasEl = renderer.domElement;
+    canvasEl.setAttribute('data-testid', 'game-canvas');
+    canvasWrap.innerHTML = '';
+    canvasWrap.appendChild(canvasEl);
+
+    const gl = renderer.getContext();
+    webglOk = Boolean(gl && !gl.isContextLost());
+  } catch {
+    canvasEl = document.createElement('canvas');
+    canvasEl.setAttribute('data-testid', 'game-canvas');
+    canvasWrap.innerHTML = '';
+    canvasWrap.appendChild(canvasEl);
+    renderer = null;
+    webglOk = false;
+  }
+
+  // 3. Build 3D World (M2) & Entities (M3)
+  // Note: city.root already contains golden-hour HemisphereLight + DirectionalLight
+  const textures = createProceduralTextures();
+  const city = buildEdwardianCity(CITY_LAYOUT, textures);
+  const markers = createWorldMarkers(CITY_LAYOUT);
+
+  const player = new PlayerController(CITY_LAYOUT, initialState.customization);
+  const vehicles = new VehicleManager(CITY_LAYOUT);
+  const npcs = new NpcManager(CITY_LAYOUT);
+
+  scene.add(city.root, markers.root, player.mesh, vehicles.root, npcs.root);
+
+  // 4. Unified Input (Keyboard + Mouse Orbit + Touch Bridge)
+  const input = new InputManager();
+  input.attach(canvasEl);
+
+  // Runtime tracking state
+  let tabHidden = typeof document !== 'undefined' ? document.hidden : false;
+  let lastDrawCalls = 0;
+  let currentFps = 60;
+  let fpsFrameCount = 0;
+  let fpsWindowStart = performance.now();
+  let lastFrameTime = performance.now();
+  let titleOrbitAngle = 0.65;
+  let needsStaticRender = true;
+  let lastTitleRenderTime = 0;
+  let lastRenderedScreen: string | null = null;
+  let pendingReportAfterNewspaper = false;
+  let pendingTeacherJumpOrigin: MissionId | null = null;
+  let grandMarchActive = false;
+
+  // Cached postcard collections (updated only when postcards/save change)
+  let collectedPostcardSet = new Set<string>(initialState.collectedPostcards);
+  let uncollectedPostcards: PostcardDef[] = POSTCARDS.filter(
+    (card) => !collectedPostcardSet.has(card.id),
+  );
+
+  // Pre-allocated scratch objects to avoid per-frame allocations
+  const followTargetScratch = {
+    pos: { x: 0, z: 0 },
+    heading: 0,
+    speed: 0,
+  };
+  const directorCtxScratch: DirectorContext = {
+    playerPos: player.position,
+    activeVehicleKind: null,
+    interactPressed: false,
+    chantPressed: false,
+    nearbyCitizenCount: 0,
+    bobbyHasLOS: false,
+    dt: 0,
+  };
+  const promptWorldPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  const waypointScratch: { x: number; z: number; color: 'green' | 'purple' | 'gold' } = {
+    x: 0,
+    z: 0,
+    color: 'gold',
+  };
+  const minimapFrameScratch: MinimapFrameData = {
+    playerX: 0,
+    playerZ: 0,
+    playerHeading: 0,
+    waypoint: null,
+    vehicles: vehicles.getAllSnapshots(),
+    npcs: npcs.getMinimapBlips(),
+    uncollectedPostcards,
+  };
+
+  // 5. Synchronization & Flow Helpers
+  const syncWorldMarkers = (): void => {
+    const st = store.getState();
+    collectedPostcardSet = new Set<string>(st.collectedPostcards);
+    uncollectedPostcards = POSTCARDS.filter((card) => !collectedPostcardSet.has(card.id));
+
+    markers.syncMissions(
+      director.getAvailableMissions(),
+      director.getActiveStep(),
+      st.bannerUnfurledIds,
+    );
+    markers.syncPostcards(POSTCARDS, collectedPostcardSet);
+    city.setAlertBarricades(st.alertStars);
+  };
+
+  const exitVehicleCleanly = (): void => {
+    const activeVeh = vehicles.getActiveVehicle();
+    if (!activeVeh) return;
+    const safePos = vehicles.exitCurrentVehicle(store.getState().alertStars);
+    if (safePos) {
+      player.teleport(safePos, activeVeh.heading);
+    }
+    player.setVisible(true);
+    store.setActiveVehicle(null, null);
+  };
+
+  const ensureGrandMarchStarted = (): void => {
+    if (grandMarchActive) return;
+    grandMarchActive = true;
+    npcs.startGrandMarch(player.position, Math.max(32, store.getState().marchersRecruited));
+  };
+
+  const stopGrandMarchCleanly = (): void => {
+    if (!grandMarchActive) return;
+    grandMarchActive = false;
+    npcs.stopGrandMarch();
+  };
+
+  const applyAccessibilitySync = (): void => {
+    const acc = store.getState().accessibility;
+    document.body.classList.toggle('dyslexia-mode', acc.dyslexiaMode);
+    soundEngine.setMuted(acc.muted);
+    if (acc.muted) {
+      tts.stop();
+    }
+  };
+
+  const toggleMute = (): void => {
+    const nextMuted = !store.getState().accessibility.muted;
+    store.setAccessibility({ muted: nextMuted });
+    applyAccessibilitySync();
+    hud.showToast(nextMuted ? 'Classroom Mute ON' : 'Sound ON', 'info');
+  };
+
+  const cycleRadioStation = (): void => {
+    soundEngine.unlock();
+    const next = store.cycleRadio();
+    soundEngine.setStation(next);
+    hud.showToast(RADIO_TOAST_LABELS[next], 'info');
+  };
+
+  const openBriefingModal = (missionId: MissionId): void => {
+    const mission = getMissionById(missionId);
+    const alternate = getAlternateBranch(missionId);
+    store.setScreen('briefing');
+    modals.showBriefing(mission, alternate);
+  };
+
+  const openNewspaperModal = (issue: NewspaperIssue, showReportAfter: boolean): void => {
+    pendingReportAfterNewspaper = showReportAfter;
+    store.setScreen('newspaper');
+    modals.showNewspaper(issue);
+  };
+
+  const openScrapbookModal = (): void => {
+    const st = store.getState();
+    store.setScreen('scrapbook');
+    modals.showScrapbook(POSTCARDS, st.collectedPostcards);
+  };
+
+  const openReportCardModal = (): void => {
+    const st = store.getState();
+    store.setScreen('report');
+    modals.showReportCard(st, store.getCampaignProfile());
+  };
+
+  const openPauseModal = (): void => {
+    const st = store.getState();
+    store.setScreen('pause');
+    modals.showPauseMenu(st, MISSIONS);
+  };
+
+  const closeModalToPlaying = (): void => {
+    tts.stop();
+    const currentScreen = store.getState().screen;
+    if (currentScreen === 'newspaper' && pendingReportAfterNewspaper) {
+      pendingReportAfterNewspaper = false;
+      openReportCardModal();
+      return;
+    }
+    pendingTeacherJumpOrigin = null;
+    modals.hideAll();
+    store.setScreen('playing');
+    syncWorldMarkers();
+  };
+
+  // 6. UI Controllers (HUD, Minimap, Modals)
+  const hud = new HudController(hudRoot, {
+    onToggleMute: () => {
+      soundEngine.unlock();
+      toggleMute();
+    },
+    onCycleRadio: () => {
+      cycleRadioStation();
+    },
+    onOpenScrapbook: () => {
+      if (store.getState().screen === 'playing') {
+        openScrapbookModal();
+      }
+    },
+    onOpenPause: () => {
+      if (store.getState().screen === 'playing') {
+        openPauseModal();
+      }
+    },
+    // Invert vertical touch axis: hud.ts emits z = -1 for Up, while InputManager expects z = +1 for Forward
+    onTouchAxis: (x: number, z: number) => {
+      input.setTouchAxis(x, -z);
+    },
+    onTouchAction: (action) => {
+      soundEngine.unlock();
+      input.triggerTouchAction(action);
+    },
+  });
+
+  const minimap = new MinimapRenderer(hud.getMinimapCanvas(), CITY_LAYOUT);
+
+  const modals = new ModalController(
+    modalRoot,
+    {
+      onStartNewOrContinue: (customization: PlayerCustomization, reset: boolean) => {
+        soundEngine.unlock();
+        if (reset) {
+          const keepTitleAccessibility: Partial<AccessibilitySettings> = {
+            dyslexiaMode: store.getState().accessibility.dyslexiaMode,
+            muted: store.getState().accessibility.muted,
+          };
+          exitVehicleCleanly();
+          stopGrandMarchCleanly();
+          npcs.resetBobbiesAfterBail();
+          npcs.resetCitizens();
+          store.resetSave();
+          store.setCustomization(customization);
+          store.setAccessibility(keepTitleAccessibility);
+        } else {
+          store.setCustomization(customization);
+        }
+
+        const latest = store.getState();
+        applyAccessibilitySync();
+        soundEngine.setStation(latest.radioStation);
+        player.applyCustomization(latest.customization);
+        player.setVisible(true);
+        player.teleport(CITY_LAYOUT.playerStart, 0);
+        store.setLocationContext(getDistrictAt(player.position.x, player.position.z), false);
+
+        pendingReportAfterNewspaper = false;
+        pendingTeacherJumpOrigin = null;
+        modals.hideAll();
+        store.setScreen('playing');
+        syncWorldMarkers();
+      },
+
+      onAcceptMission: (id: MissionId) => {
+        soundEngine.unlock();
+        const mission = getMissionById(id);
+
+        // If the player switched branches inside a Teacher Jump briefing, reposition safely to the chosen branch
+        if (pendingTeacherJumpOrigin !== null && pendingTeacherJumpOrigin !== id) {
+          exitVehicleCleanly();
+          const landing = computeMissionLandingPos(mission);
+          player.teleport(landing, 0);
+          player.setVisible(true);
+          store.setLocationContext(getDistrictAt(player.position.x, player.position.z), false);
+        }
+        pendingTeacherJumpOrigin = null;
+
+        store.startMission(id);
+        if (id === 'm6_grand_march') {
+          ensureGrandMarchStarted();
+        } else {
+          stopGrandMarchCleanly();
+        }
+
+        modals.hideAll();
+        store.setScreen('playing');
+        syncWorldMarkers();
+        hud.showToast(`Mission Active: ${mission.title}`, 'info');
+      },
+
+      onCloseModal: () => {
+        closeModalToPlaying();
+      },
+
+      onSelectBranchMission: (id: MissionId) => {
+        openBriefingModal(id);
+      },
+
+      onTeacherJumpMission: (id: MissionId) => {
+        soundEngine.unlock();
+        const mission = getMissionById(id);
+
+        exitVehicleCleanly();
+        stopGrandMarchCleanly();
+        npcs.resetBobbiesAfterBail();
+        store.startMission(id);
+
+        const landing = computeMissionLandingPos(mission);
+        player.teleport(landing, 0);
+        player.setVisible(true);
+        store.setLocationContext(getDistrictAt(player.position.x, player.position.z), false);
+
+        if (id === 'm6_grand_march') {
+          ensureGrandMarchStarted();
+        }
+
+        pendingReportAfterNewspaper = false;
+        pendingTeacherJumpOrigin = id;
+        syncWorldMarkers();
+        openBriefingModal(id);
+      },
+
+      onTeacherOpenReport: () => {
+        openReportCardModal();
+      },
+
+      onTeacherResetSave: () => {
+        tts.stop();
+        exitVehicleCleanly();
+        stopGrandMarchCleanly();
+        npcs.resetBobbiesAfterBail();
+        npcs.resetCitizens();
+        store.resetSave();
+
+        const fresh = store.getState();
+        applyAccessibilitySync();
+        soundEngine.setStation(fresh.radioStation);
+        player.applyCustomization(fresh.customization);
+        player.setVisible(true);
+        player.teleport(CITY_LAYOUT.playerStart, 0);
+        pendingReportAfterNewspaper = false;
+        pendingTeacherJumpOrigin = null;
+
+        syncWorldMarkers();
+        modals.showTitle(fresh, false);
+      },
+
+      onUpdateAccessibility: (patch: Partial<AccessibilitySettings>) => {
+        store.setAccessibility(patch);
+        applyAccessibilitySync();
+        syncWorldMarkers();
+      },
+
+      onReadAloud: (text: string) => {
+        if (store.getState().accessibility.muted) {
+          tts.stop();
+          return;
+        }
+        tts.speak(text);
+      },
+
+      onStopReadAloud: () => {
+        tts.stop();
+      },
+    },
+    tts.isSupported(),
+  );
+
+  // Sync body dyslexia class and audio mute on every store update
+  store.subscribe((nextState) => {
+    document.body.classList.toggle('dyslexia-mode', nextState.accessibility.dyslexiaMode);
+    soundEngine.setMuted(nextState.accessibility.muted);
+    if (nextState.accessibility.muted) {
+      tts.stop();
+    }
+  });
+
+  // 7. Install Strictly Read-Only Telemetry (Contract H)
+  installReadOnlyTelemetry({
+    store,
+    getPlayerPos: () => player.position,
+    getPaused: () => store.getState().screen !== 'playing' || !webglOk || tabHidden,
+    getFps: () => currentFps,
+    getDrawCalls: () => lastDrawCalls,
+    getWebglOk: () => webglOk,
+  });
+
+  // 8. Browser Lifecycle & Chromebook Safeguard Listeners
+  const handleFirstGestureUnlock = (): void => {
+    soundEngine.unlock();
+  };
+  window.addEventListener('pointerdown', handleFirstGestureUnlock, { passive: true });
+  window.addEventListener('keydown', handleFirstGestureUnlock, { passive: true });
+
+  const handleResize = (): void => {
+    const w = Math.max(1, canvasWrap.clientWidth || window.innerWidth || 1280);
+    const h = Math.max(1, canvasWrap.clientHeight || window.innerHeight || 720);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    if (renderer) {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      renderer.setSize(w, h, false);
+    }
+    needsStaticRender = true;
+  };
+  window.addEventListener('resize', handleResize);
+
+  const handleVisibilityChange = (): void => {
+    tabHidden = document.hidden;
+    soundEngine.setPaused(tabHidden);
+    if (!tabHidden) {
+      lastFrameTime = performance.now();
+      needsStaticRender = true;
+    }
+  };
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+
+  canvasEl.addEventListener('webglcontextlost', (e: Event) => {
+    e.preventDefault();
+    webglOk = false;
+  });
+
+  canvasEl.addEventListener('webglcontextrestored', () => {
+    webglOk = true;
+    handleResize();
+    lastFrameTime = performance.now();
+    needsStaticRender = true;
+  });
+
+  // Initial sync & Title screen mount
+  syncWorldMarkers();
+  modals.showTitle(store.getState(), store.hasExistingSave());
+  hud.update(store.getState(), null, null, 0);
+
+  // 9. Contextual Interaction Prompt Helper
+  const updateInteractionPrompt = (
+    activeStep: MissionStep | null,
+    availableMissions: readonly MissionDef[],
+    nearbyUnralliedCitizens: number,
+  ): string | null => {
+    const st = store.getState();
+    const px = player.position.x;
+    const pz = player.position.z;
+    const activeVeh = vehicles.getActiveVehicle();
+
+    // Priority 1: Active mission step prompts
+    if (activeStep) {
+      const dist = dist2D(px, pz, activeStep.interactPos.x, activeStep.interactPos.z);
+      if (activeStep.kind === 'interact_point' && dist <= activeStep.radius) {
+        const label = '[E] Act — Complete Step';
+        promptWorldPosScratch.x = activeStep.interactPos.x;
+        promptWorldPosScratch.y = 3.1;
+        promptWorldPosScratch.z = activeStep.interactPos.z;
+        markers.setPrompt(promptWorldPosScratch, '[E]');
+        return label;
+      }
+      if (
+        activeStep.kind === 'rally_citizens' &&
+        dist <= activeStep.radius &&
+        nearbyUnralliedCitizens > 0
+      ) {
+        const req = activeStep.requiredCount ?? 1;
+        const label = `[E] Rally Citizen (${st.stepProgress}/${req})`;
+        promptWorldPosScratch.x = px;
+        promptWorldPosScratch.y = 3.0;
+        promptWorldPosScratch.z = pz;
+        markers.setPrompt(promptWorldPosScratch, '[E]');
+        return label;
+      }
+      if (activeStep.kind === 'chant_challenge' && dist <= activeStep.radius) {
+        const req = activeStep.requiredCount ?? 5;
+        const label = `[Space] Chant in Rhythm (${st.stepProgress}/${req})`;
+        promptWorldPosScratch.x = activeStep.interactPos.x;
+        promptWorldPosScratch.y = 3.2;
+        promptWorldPosScratch.z = activeStep.interactPos.z;
+        markers.setPrompt(promptWorldPosScratch, '[Space]');
+        return label;
+      }
+      if (activeStep.kind === 'grand_march_checkpoint') {
+        const label =
+          nearbyUnralliedCitizens > 0
+            ? '[Space] Chant to Recruit Onlookers to the Grand March!'
+            : '[Space] Lead Grand March Chant!';
+        markers.setPrompt(null, '');
+        return label;
+      }
+    }
+
+    // Priority 2: Available mission start beacon (when no active mission)
+    if (st.activeMissionId === null && availableMissions.length > 0) {
+      let nearestMission: MissionDef | null = null;
+      let nearestDist = Infinity;
+      for (let i = 0; i < availableMissions.length; i += 1) {
+        const m = availableMissions[i];
+        const d = dist2D(px, pz, m.startPos.x, m.startPos.z);
+        if (d <= MISSION_BEACON_INTERACT_RADIUS_M && d < nearestDist) {
+          nearestDist = d;
+          nearestMission = m;
+        }
+      }
+      if (nearestMission) {
+        const label = `[E] Talk to ${nearestMission.giverName} — ${nearestMission.title}`;
+        promptWorldPosScratch.x = nearestMission.startPos.x;
+        promptWorldPosScratch.y = 3.1;
+        promptWorldPosScratch.z = nearestMission.startPos.z;
+        markers.setPrompt(promptWorldPosScratch, '[E]');
+        return label;
+      }
+    }
+
+    // Priority 3: Nearby borrowable vehicle or tram when on foot
+    if (!activeVeh) {
+      const nearestVeh = vehicles.findNearestInteractable(
+        player.position,
+        VEHICLE_INTERACT_RADIUS_M,
+      );
+      if (nearestVeh) {
+        const verb = nearestVeh.kind === 'tram' ? 'Board' : 'Borrow';
+        const label = `[F] ${verb} ${VEHICLE_LABELS[nearestVeh.kind]}`;
+        promptWorldPosScratch.x = nearestVeh.x;
+        promptWorldPosScratch.y = nearestVeh.kind === 'tram' ? 4.4 : 2.6;
+        promptWorldPosScratch.z = nearestVeh.z;
+        markers.setPrompt(promptWorldPosScratch, '[F]');
+        return label;
+      }
+    } else {
+      const hornLabel =
+        activeVeh.kind === 'bicycle'
+          ? 'Ring Bell'
+          : activeVeh.kind === 'tram'
+            ? 'Tram Bell'
+            : 'Horn';
+      const exitVerb = activeVeh.kind === 'tram' ? 'Alight from' : 'Exit';
+      markers.setPrompt(null, '');
+      return `[F] ${exitVerb} ${VEHICLE_LABELS[activeVeh.kind]} • [Space] ${hornLabel}`;
+    }
+
+    markers.setPrompt(null, '');
+    return null;
+  };
+
+  // 10. Main Fixed-Step Clamped Animation Loop
+  const tick = (now: number): void => {
+    requestAnimationFrame(tick);
+
+    const rawDt = (now - lastFrameTime) / 1000;
+    lastFrameTime = now;
+    const dt = Number.isFinite(rawDt) && rawDt > 0 ? Math.min(rawDt, MAX_DT_SEC) : 0;
+
+    // Measure live FPS over 0.5s sliding window
+    fpsFrameCount += 1;
+    const fpsElapsed = (now - fpsWindowStart) / 1000;
+    if (fpsElapsed >= 0.5) {
+      currentFps = Math.round(fpsFrameCount / fpsElapsed);
+      fpsFrameCount = 0;
+      fpsWindowStart = now;
+    }
+
+    // Always poll input every frame to drain edge flags cleanly even during modals
+    const snap = input.poll();
+
+    if (tabHidden) {
+      return;
+    }
+
+    const screenBefore = store.getState().screen;
+
+    // Global Mute hotkey (M) works on every screen
+    if (snap.muteJustPressed) {
+      soundEngine.unlock();
+      toggleMute();
+      if (store.getState().screen === 'pause') {
+        modals.syncMuteState(store.getState().accessibility.muted);
+      }
+    }
+
+    // Screen-specific modal hotkeys & frozen simulation when not playing
+    if (screenBefore !== 'playing') {
+      if (snap.pauseJustPressed) {
+        if (
+          screenBefore === 'pause' ||
+          screenBefore === 'scrapbook' ||
+          screenBefore === 'briefing'
+        ) {
+          closeModalToPlaying();
+        }
+      } else if (snap.scrapbookJustPressed && screenBefore === 'scrapbook') {
+        closeModalToPlaying();
+      }
+
+      const activeScreen = store.getState().screen;
+      const screenChanged = activeScreen !== lastRenderedScreen;
+      lastRenderedScreen = activeScreen;
+
+      // Gentle live 3D Edwardian skyline orbit on Title screen (throttled ~12 FPS to keep GPU light)
+      if (activeScreen === 'title') {
+        titleOrbitAngle += dt * 0.14;
+        if (needsStaticRender || screenChanged || now - lastTitleRenderTime >= 80) {
+          const focusX = -165;
+          const focusZ = -175;
+          camera.position.set(
+            focusX + Math.cos(titleOrbitAngle) * 48,
+            24,
+            focusZ + Math.sin(titleOrbitAngle) * 48,
+          );
+          camera.lookAt(focusX, 5, focusZ);
+          city.update(dt);
+          markers.update(dt);
+          hud.update(store.getState(), director.getActiveStep(), null, 0);
+          if (renderer && webglOk) {
+            renderer.render(scene, camera);
+            lastDrawCalls = renderer.info.render.calls;
+          }
+          lastTitleRenderTime = now;
+          needsStaticRender = false;
+        }
+        return;
+      }
+
+      // Static modals (pause, briefing, newspaper, scrapbook, report): render once on transition/resize only
+      if (needsStaticRender || screenChanged) {
+        hud.update(store.getState(), director.getActiveStep(), null, 0);
+        if (renderer && webglOk) {
+          renderer.render(scene, camera);
+          lastDrawCalls = renderer.info.render.calls;
+        }
+        needsStaticRender = false;
+      }
+      return;
+    }
+
+    // === PLAYING STATE ===
+    lastRenderedScreen = 'playing';
+
+    // Hotkeys transitioning out of playing
+    if (snap.pauseJustPressed) {
+      openPauseModal();
+      hud.update(store.getState(), director.getActiveStep(), null, 0);
+      lastRenderedScreen = store.getState().screen;
+      needsStaticRender = false;
+      if (renderer && webglOk) {
+        renderer.render(scene, camera);
+        lastDrawCalls = renderer.info.render.calls;
+      }
+      return;
+    }
+
+    if (snap.scrapbookJustPressed) {
+      openScrapbookModal();
+      hud.update(store.getState(), director.getActiveStep(), null, 0);
+      lastRenderedScreen = store.getState().screen;
+      needsStaticRender = false;
+      if (renderer && webglOk) {
+        renderer.render(scene, camera);
+        lastDrawCalls = renderer.info.render.calls;
+      }
+      return;
+    }
+
+    if (snap.radioJustPressed) {
+      cycleRadioStation();
+    }
+
+    // Vehicle Boarding / Dismounting ([F])
+    if (snap.vehicleJustPressed) {
+      const currentVeh = vehicles.getActiveVehicle();
+      if (currentVeh) {
+        const safePos = vehicles.exitCurrentVehicle(store.getState().alertStars);
+        if (safePos) {
+          player.teleport(safePos, currentVeh.heading);
+        }
+        player.setVisible(true);
+        store.setActiveVehicle(null, null);
+        hud.showToast('Stepped safely onto the pavement.', 'info');
+      } else {
+        const nearestVeh = vehicles.findNearestInteractable(
+          player.position,
+          VEHICLE_INTERACT_RADIUS_M,
+        );
+        if (nearestVeh) {
+          const entered = vehicles.enterVehicle(nearestVeh.id);
+          if (entered) {
+            player.setVisible(false);
+            player.position.x = entered.x;
+            player.position.z = entered.z;
+            player.heading = entered.heading;
+            store.setActiveVehicle(entered.id, entered.kind);
+            soundEngine.playSfx(vehicleMountSfx(entered.kind));
+            const verb = entered.kind === 'tram' ? 'Aboard' : 'Borrowed';
+            hud.showToast(`${verb} ${VEHICLE_LABELS[entered.kind]}!`, 'info');
+          }
+        }
+      }
+    }
+
+    // Update Vehicles & Trams
+    const vehRes = vehicles.update(dt, snap, store.getState().alertStars);
+    if (vehRes.hornTriggered) {
+      soundEngine.playSfx(vehRes.hornTriggered);
+    }
+
+    // Update Player Controller & Chase Camera
+    const activeVeh = vehicles.getActiveVehicle();
+    if (activeVeh) {
+      followTargetScratch.pos.x = activeVeh.x;
+      followTargetScratch.pos.z = activeVeh.z;
+      followTargetScratch.heading = activeVeh.heading;
+      followTargetScratch.speed = activeVeh.speed;
+      player.update(dt, snap, camera, store.getState().alertStars, followTargetScratch);
+    } else {
+      player.update(dt, snap, camera, store.getState().alertStars);
+    }
+
+    // Update NPCs (50 Citizens, Bobbies, Inspector MacLeod, Black Marias, M6 Grand March)
+    const stateBeforeNpcs = store.getState();
+    const npcRes = npcs.update(
+      dt,
+      player.position,
+      player.heading,
+      stateBeforeNpcs.alertStars,
+      stateBeforeNpcs.accessibility.noArrestMode,
+      stateBeforeNpcs.inSafeHouse,
+    );
+    if (npcRes.whistleBlown) {
+      soundEngine.playSfx('whistle');
+    }
+
+    // Subtle placard wave when chanting on foot during M6 or chant steps
+    if (snap.jumpOrAction && !activeVeh) {
+      const currentStep = director.getActiveStep();
+      if (
+        currentStep &&
+        (currentStep.kind === 'chant_challenge' ||
+          currentStep.kind === 'grand_march_checkpoint')
+      ) {
+        player.triggerWave('placard');
+      }
+    }
+
+    // Check 12 Hidden History Postcards (auto-pickup within 3.2m or [E] within 4.6m)
+    let postcardCollected = false;
+    for (let i = 0; i < uncollectedPostcards.length; i += 1) {
+      const card = uncollectedPostcards[i];
+      const d = dist2D(player.position.x, player.position.z, card.position.x, card.position.z);
+      if (
+        d <= POSTCARD_AUTO_PICKUP_RADIUS_M ||
+        (snap.interactJustPressed && d <= POSTCARD_INTERACT_PICKUP_RADIUS_M)
+      ) {
+        if (store.collectPostcard(card.id)) {
+          postcardCollected = true;
+          soundEngine.playSfx('postcard_pickup');
+          const count = store.getState().collectedPostcards.length;
+          hud.showToast(
+            `History Postcard #${card.number}: ${card.title} (${count}/12)`,
+            'support',
+          );
+        }
+      }
+    }
+    if (postcardCollected) {
+      syncWorldMarkers();
+    }
+
+    // Check Available Mission Start Beacons ([E] when no mission active)
+    let openedBriefingThisFrame = false;
+    const availableMissions = director.getAvailableMissions();
+    if (
+      store.getState().activeMissionId === null &&
+      snap.interactJustPressed &&
+      availableMissions.length > 0
+    ) {
+      let nearestMission: MissionDef | null = null;
+      let nearestDist = Infinity;
+      for (let i = 0; i < availableMissions.length; i += 1) {
+        const m = availableMissions[i];
+        const d = dist2D(player.position.x, player.position.z, m.startPos.x, m.startPos.z);
+        if (d <= MISSION_BEACON_INTERACT_RADIUS_M && d < nearestDist) {
+          nearestDist = d;
+          nearestMission = m;
+        }
+      }
+      if (nearestMission) {
+        openedBriefingThisFrame = true;
+        pendingTeacherJumpOrigin = null;
+        openBriefingModal(nearestMission.id);
+      }
+    }
+
+    // Update MissionDirector (Safe Houses, Heat Decay, Active Mission Steps, Rewards)
+    if (!openedBriefingThisFrame && store.getState().screen === 'playing') {
+      directorCtxScratch.playerPos = player.position;
+      directorCtxScratch.activeVehicleKind = store.getState().activeVehicleKind;
+      directorCtxScratch.interactPressed = snap.interactJustPressed;
+      directorCtxScratch.chantPressed = snap.jumpOrAction;
+      directorCtxScratch.nearbyCitizenCount = npcRes.nearbyUnralliedCitizens;
+      directorCtxScratch.bobbyHasLOS = npcRes.bobbyHasLOS;
+      directorCtxScratch.dt = dt;
+
+      const events = director.update(directorCtxScratch);
+      let markersDirty = false;
+
+      for (let i = 0; i < events.length; i += 1) {
+        const ev = events[i];
+        if (ev.sfx) {
+          soundEngine.playSfx(ev.sfx);
+        }
+
+        switch (ev.type) {
+          case 'citizen_rallied': {
+            const activeMission = director.getActiveMission();
+            const convertMax = activeMission?.id === 'm6_grand_march' ? 5 : 1;
+            npcs.rallyNearbyCitizens(player.position, 13.0, convertMax);
+            player.triggerWave('placard');
+            if (ev.toast) hud.showToast(ev.toast, 'support');
+            break;
+          }
+          case 'chant_pulse': {
+            player.triggerWave('megaphone');
+            break;
+          }
+          case 'banner_unfurled': {
+            player.triggerWave('placard');
+            markersDirty = true;
+            if (ev.toast) hud.showToast(ev.toast, 'press');
+            break;
+          }
+          case 'alert_escalated': {
+            city.setAlertBarricades(store.getState().alertStars);
+            if (ev.toast) hud.showToast(ev.toast, 'alert');
+            break;
+          }
+          case 'alert_cleared': {
+            city.setAlertBarricades(0);
+            npcs.resetBobbiesAfterBail();
+            if (ev.toast) hud.showToast(ev.toast, 'support');
+            break;
+          }
+          case 'step_complete': {
+            if (ev.missionId === 'm6_grand_march') {
+              ensureGrandMarchStarted();
+            }
+            markersDirty = true;
+            break;
+          }
+          case 'mission_complete': {
+            if (ev.missionId === 'm6_grand_march') {
+              stopGrandMarchCleanly();
+            }
+            city.setAlertBarricades(0);
+            markersDirty = true;
+            if (ev.toast) hud.showToast(ev.toast, 'support');
+            if (ev.newspaper) {
+              soundEngine.playSfx('newspaper_press');
+              openNewspaperModal(ev.newspaper, ev.missionId === 'm6_grand_march');
+            }
+            break;
+          }
+          case 'step_progress': {
+            if (ev.toast) hud.showToast(ev.toast, 'support');
+            break;
+          }
+          case 'sfx': {
+            if (ev.toast) hud.showToast(ev.toast, 'info');
+            break;
+          }
+        }
+      }
+
+      if (markersDirty) {
+        syncWorldMarkers();
+      }
+    }
+
+    // Non-Violent Arrest & Spinning Bail Newspaper Flow
+    const stateAfterDirector = store.getState();
+    if (
+      stateAfterDirector.screen === 'playing' &&
+      npcRes.caughtPlayer &&
+      !stateAfterDirector.accessibility.noArrestMode &&
+      !stateAfterDirector.inSafeHouse &&
+      stateAfterDirector.alertStars > 0
+    ) {
+      exitVehicleCleanly();
+      player.teleport(CITY_LAYOUT.bailHouseRespawn, 0);
+      player.setVisible(true);
+      npcs.resetBobbiesAfterBail();
+      city.setAlertBarricades(0);
+
+      const arrestIssue = store.recordArrest();
+      store.setLocationContext(getDistrictAt(player.position.x, player.position.z), false);
+      syncWorldMarkers();
+      soundEngine.playSfx('newspaper_press');
+      openNewspaperModal(arrestIssue, false);
+    }
+
+    // Update 3D City Bunting, Barricades & Markers
+    const latestState = store.getState();
+    const activeStep = director.getActiveStep();
+    const currentAvailable = director.getAvailableMissions();
+
+    city.setAlertBarricades(latestState.alertStars);
+    city.update(dt);
+
+    const promptText =
+      latestState.screen === 'playing'
+        ? updateInteractionPrompt(activeStep, currentAvailable, npcRes.nearbyUnralliedCitizens)
+        : null;
+    markers.update(dt);
+
+    // Update HUD & Live Rotating 2D GTA Minimap
+    const latestVeh = vehicles.getActiveVehicle();
+    const speedKmh = latestVeh ? Math.abs(latestVeh.speed) * 3.6 : 0;
+    hud.update(latestState, activeStep, promptText, speedKmh);
+
+    if (activeStep) {
+      waypointScratch.x = activeStep.interactPos.x;
+      waypointScratch.z = activeStep.interactPos.z;
+      waypointScratch.color = activeStep.beaconColor;
+      minimapFrameScratch.waypoint = waypointScratch;
+    } else if (currentAvailable.length > 0) {
+      let nearest = currentAvailable[0];
+      let bestDist = dist2D(
+        player.position.x,
+        player.position.z,
+        nearest.startPos.x,
+        nearest.startPos.z,
+      );
+      for (let i = 1; i < currentAvailable.length; i += 1) {
+        const candidate = currentAvailable[i];
+        const d = dist2D(
+          player.position.x,
+          player.position.z,
+          candidate.startPos.x,
+          candidate.startPos.z,
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = candidate;
+        }
+      }
+      waypointScratch.x = nearest.startPos.x;
+      waypointScratch.z = nearest.startPos.z;
+      waypointScratch.color = resolveMissionBeaconColor(nearest);
+      minimapFrameScratch.waypoint = waypointScratch;
+    } else {
+      minimapFrameScratch.waypoint = null;
+    }
+
+    minimapFrameScratch.playerX = player.position.x;
+    minimapFrameScratch.playerZ = player.position.z;
+    minimapFrameScratch.playerHeading = player.heading;
+    minimapFrameScratch.vehicles = vehicles.getAllSnapshots();
+    minimapFrameScratch.npcs = npcs.getMinimapBlips();
+    minimapFrameScratch.uncollectedPostcards = uncollectedPostcards;
+    minimap.render(minimapFrameScratch);
+
+    // Render 3D WebGL Frame
+    if (renderer && webglOk) {
+      renderer.render(scene, camera);
+      lastDrawCalls = renderer.info.render.calls;
+    }
+  };
+
+  requestAnimationFrame(tick);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+} else {
+  bootstrap();
+}
