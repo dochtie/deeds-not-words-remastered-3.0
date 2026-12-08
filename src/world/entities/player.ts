@@ -734,6 +734,153 @@ export class PlayerController {
     camera.lookAt(this.lookTarget);
   }
 
+  /**
+   * Indoor room movement & close 3rd-person camera (bypasses outdoor building AABBs
+   * and clamps both avatar and camera safely inside the room walls & ceiling).
+   */
+  updateIndoor(
+    dt: number,
+    input: InputSnapshot,
+    camera: THREE.PerspectiveCamera,
+    bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  ): void {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
+
+    if (this.waveTimer > 0) {
+      this.waveTimer = Math.max(0, this.waveTimer - safeDt);
+      if (this.waveTimer === 0) {
+        this.megaphoneProp.visible = false;
+        this.placardProp.visible = false;
+      }
+    }
+
+    // Restore standing posture
+    this.bodyGroup.position.x = 0;
+    this.bodyGroup.position.z = 0;
+    this.bodyGroup.rotation.x = 0;
+
+    const fwdX = Math.sin(this.camYaw);
+    const fwdZ = Math.cos(this.camYaw);
+    const rightX = -Math.cos(this.camYaw);
+    const rightZ = Math.sin(this.camYaw);
+
+    let wishX = fwdX * input.moveZ + rightX * input.moveX;
+    let wishZ = fwdZ * input.moveZ + rightZ * input.moveX;
+    const wishMag = Math.hypot(wishX, wishZ);
+    if (wishMag > 1) {
+      wishX /= wishMag;
+      wishZ /= wishMag;
+    }
+
+    const indoorTopSpeed = input.sprint ? WALK_SPEED * 1.15 : WALK_SPEED * 0.82;
+    const targetVx = wishX * indoorTopSpeed;
+    const targetVz = wishZ * indoorTopSpeed;
+    const blendRate = wishMag > 0.05 ? ACCEL_RATE : DECEL_RATE;
+    const alpha = 1 - Math.exp(-blendRate * safeDt);
+    this.velX += (targetVx - this.velX) * alpha;
+    this.velZ += (targetVz - this.velZ) * alpha;
+
+    if (Math.hypot(this.velX, this.velZ) < 0.04 && wishMag <= 0.05) {
+      this.velX = 0;
+      this.velZ = 0;
+    }
+
+    this.position.x = clamp(this.position.x + this.velX * safeDt, bounds.minX, bounds.maxX);
+    this.position.z = clamp(this.position.z + this.velZ * safeDt, bounds.minZ, bounds.maxZ);
+
+    const moveSpeed = Math.hypot(this.velX, this.velZ);
+    const isMoving = moveSpeed > 0.25;
+    if (isMoving) {
+      const desiredHeading = Math.atan2(this.velX, this.velZ);
+      const diff = wrapAngleDiff(desiredHeading, this.heading);
+      this.heading += diff * Math.min(1, safeDt * 12.0);
+    }
+
+    if (isMoving) {
+      this.walkPhase += safeDt * (moveSpeed * 1.45);
+      const swing = Math.sin(this.walkPhase) * Math.min(0.65, moveSpeed * 0.08);
+      this.leftLegPivot.rotation.x = swing;
+      this.rightLegPivot.rotation.x = -swing;
+      this.leftArmPivot.rotation.x = -swing * 0.8;
+      if (this.waveTimer <= 0) {
+        this.rightArmPivot.rotation.x = swing * 0.8;
+        this.rightArmPivot.rotation.z = 0;
+      }
+      this.bodyGroup.position.y = Math.abs(Math.cos(this.walkPhase)) * 0.05;
+    } else {
+      const decay = 1 - Math.exp(-12 * safeDt);
+      this.leftLegPivot.rotation.x *= 1 - decay;
+      this.rightLegPivot.rotation.x *= 1 - decay;
+      this.leftArmPivot.rotation.x *= 1 - decay;
+      if (this.waveTimer <= 0) {
+        this.rightArmPivot.rotation.x *= 1 - decay;
+        this.rightArmPivot.rotation.z *= 1 - decay;
+      }
+      this.bodyGroup.position.y = 0;
+    }
+
+    if (this.waveTimer > 0) {
+      const waveSwing = Math.sin(this.waveTimer * 12.0) * 0.25;
+      if (this.waveKind === 'megaphone') {
+        this.rightArmPivot.rotation.x = -1.65 + waveSwing * 0.35;
+        this.rightArmPivot.rotation.z = -0.15;
+      } else {
+        this.rightArmPivot.rotation.x = -2.45 + waveSwing;
+        this.rightArmPivot.rotation.z = -0.25 + waveSwing * 0.5;
+      }
+    }
+
+    this.syncMeshTransform();
+
+    // Indoor close camera (mouse-orbitable, clamped safely inside room walls & ceiling)
+    const hasOrbitInput =
+      Math.abs(input.orbitDeltaX) > 1e-6 || Math.abs(input.orbitDeltaY) > 1e-6;
+    if (hasOrbitInput) {
+      this.camYaw -= input.orbitDeltaX;
+      this.camPitch = clamp(this.camPitch + input.orbitDeltaY, 0.14, 0.58);
+      this.orbitHoldTimer = ORBIT_HOLD_SEC;
+    } else if (this.orbitHoldTimer > 0) {
+      this.orbitHoldTimer = Math.max(0, this.orbitHoldTimer - safeDt);
+    } else {
+      this.camPitch += (0.26 - this.camPitch) * Math.min(1, safeDt * 3.0);
+    }
+
+    const indoorDist = 4.9;
+    this.currentCamDist += (indoorDist - this.currentCamDist) * Math.min(1, safeDt * 6.0);
+    const horizDist = Math.cos(this.camPitch) * this.currentCamDist;
+    const vertDist = Math.sin(this.camPitch) * this.currentCamDist;
+    const lookY = 1.95;
+
+    const targetCamX = clamp(
+      this.position.x - Math.sin(this.camYaw) * horizDist,
+      bounds.minX,
+      bounds.maxX,
+    );
+    const targetCamZ = clamp(
+      this.position.z - Math.cos(this.camYaw) * horizDist,
+      bounds.minZ,
+      bounds.maxZ + 0.35,
+    );
+    const targetCamY = clamp(lookY + vertDist, 1.85, 4.75);
+
+    this.desiredCamPos.set(targetCamX, targetCamY, targetCamZ);
+    if (!this.camInitialized || safeDt === 0) {
+      this.currentCamPos.copy(this.desiredCamPos);
+      this.camInitialized = true;
+    } else {
+      const camAlpha = 1 - Math.exp(-9.0 * safeDt);
+      this.currentCamPos.lerp(this.desiredCamPos, camAlpha);
+    }
+
+    this.lookTarget.set(
+      this.position.x + Math.sin(this.camYaw) * 1.4,
+      lookY,
+      this.position.z + Math.cos(this.camYaw) * 1.4,
+    );
+    camera.position.copy(this.currentCamPos);
+    camera.lookAt(this.lookTarget);
+  }
+
   private syncMeshTransform(): void {
     this.mesh.position.set(this.position.x, 0, this.position.z);
     this.mesh.rotation.y = this.heading;

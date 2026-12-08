@@ -335,32 +335,6 @@ export class MinimapRenderer {
       ctx.restore();
     }
 
-    // 8b. Live Street Event pulsing teal star blip
-    if (data.streetEvent) {
-      const evPulse = 1 + 0.25 * Math.sin(this.pulseTime * 3.4);
-      ctx.save();
-      ctx.translate(data.streetEvent.x, data.streetEvent.z);
-      ctx.rotate(-rotAngle);
-      const rOuter = 6.2 * evPulse * invScale;
-      const rInner = 2.8 * evPulse * invScale;
-      ctx.fillStyle = '#14b8a6';
-      ctx.strokeStyle = '#FAF8F2';
-      ctx.lineWidth = 1.4 * invScale;
-      ctx.beginPath();
-      for (let k = 0; k < 8; k += 1) {
-        const a = (k * Math.PI) / 4;
-        const r = k % 2 === 0 ? rOuter : rInner;
-        const sx = Math.cos(a) * r;
-        const sy = Math.sin(a) * r;
-        if (k === 0) ctx.moveTo(sx, sy);
-        else ctx.lineTo(sx, sy);
-      }
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-    }
-
     ctx.restore(); // End world-space transform
 
     // 9. GPS Waypoint (in screen-space relative to center, with edge chevron if off-radar)
@@ -405,6 +379,94 @@ export class MinimapRenderer {
         ctx.lineTo(-5, -5.5);
         ctx.lineTo(-2.5, 0);
         ctx.lineTo(-5, 5.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 9b. Live Street Event Indicator (screen-space sonar starburst on-radar OR glowing teal directional chevron on rim!)
+    if (data.streetEvent) {
+      const dx = data.streetEvent.x - px;
+      const dz = data.streetEvent.z - pz;
+      const cosR = Math.cos(rotAngle);
+      const sinR = Math.sin(rotAngle);
+      const sx = (dx * cosR - dz * sinR) * scale;
+      const sy = (dx * sinR + dz * cosR) * scale;
+      const distPx = Math.hypot(sx, sy);
+      const maxPinR = radius - 12;
+      const sonarPhase = (this.pulseTime * 0.55) % 1; // 0..1 expanding wave
+
+      if (distPx <= maxPinR) {
+        const ex = cx + sx;
+        const ey = cy + sy;
+
+        // Expanding teal sonar ring so eyes catch live events immediately
+        ctx.strokeStyle = `rgba(20, 184, 166, ${(1 - sonarPhase) * 0.9})`;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(ex, ey, 6 + sonarPhase * 15, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Soft glowing teal halo
+        ctx.fillStyle = 'rgba(20, 184, 166, 0.34)';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 9.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Vivid 8-point teal starburst badge
+        const starScale = 1 + 0.14 * Math.sin(this.pulseTime * 3.8);
+        const rOuter = 7.4 * starScale;
+        const rInner = 3.8 * starScale;
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.fillStyle = '#14b8a6';
+        ctx.strokeStyle = '#141019';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let k = 0; k < 8; k += 1) {
+          const a = (k * Math.PI) / 4;
+          const r = k % 2 === 0 ? rOuter : rInner;
+          const pxStar = Math.cos(a) * r;
+          const pyStar = Math.sin(a) * r;
+          if (k === 0) ctx.moveTo(pxStar, pyStar);
+          else ctx.lineTo(pxStar, pyStar);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Crisp white center exclamation pip
+        ctx.fillStyle = '#FAF8F2';
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (distPx > 0.001) {
+        // Off-radar: clamp glowing teal directional arrow right onto the radar rim!
+        const angle = Math.atan2(sy, sx);
+        const edgeX = cx + Math.cos(angle) * (radius - 10);
+        const edgeY = cy + Math.sin(angle) * (radius - 10);
+
+        // Pulsing sonar ring at the edge pointer
+        ctx.strokeStyle = `rgba(20, 184, 166, ${(1 - sonarPhase) * 0.95})`;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.arc(edgeX, edgeY, 6 + sonarPhase * 11, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.save();
+        ctx.translate(edgeX, edgeY);
+        ctx.rotate(angle);
+        ctx.fillStyle = '#14b8a6';
+        ctx.strokeStyle = '#141019';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(8.5, 0);
+        ctx.lineTo(-5.5, -6.2);
+        ctx.lineTo(-2.5, 0);
+        ctx.lineTo(-5.5, 6.2);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();

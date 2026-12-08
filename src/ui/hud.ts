@@ -93,6 +93,7 @@ export class HudController {
   private readonly pauseBtn: HTMLButtonElement;
 
   private readonly minimapCanvas: HTMLCanvasElement;
+  private readonly eventBadgeEl: HTMLDivElement;
   private readonly toastEl: HTMLDivElement;
   private readonly promptEl: HTMLDivElement;
   private readonly touchControlsEl: HTMLDivElement;
@@ -114,6 +115,7 @@ export class HudController {
   private lastPostcardsCount = -1;
   private lastMuted: boolean | null = null;
   private lastPromptText = '';
+  private lastLiveEventText = '';
   private lastTouchVisible: boolean | null = null;
   private lastDyslexia: boolean | null = null;
 
@@ -337,9 +339,15 @@ export class HudController {
     const bottomRow = document.createElement('div');
     bottomRow.className = 'dnw-hud-bottom';
 
-    // Bottom-Left: Rotating 2D GTA Radar
+    // Bottom-Left: Live Street Event Badge + Rotating 2D GTA Radar
     const minimapDock = document.createElement('div');
     minimapDock.className = 'dnw-minimap-dock';
+
+    this.eventBadgeEl = document.createElement('div');
+    this.eventBadgeEl.className = 'dnw-event-badge';
+    this.eventBadgeEl.dataset.testid = 'hud-live-event-badge';
+    this.eventBadgeEl.setAttribute('role', 'status');
+    this.eventBadgeEl.hidden = true;
 
     const minimapFrame = document.createElement('div');
     minimapFrame.className = 'dnw-minimap-frame';
@@ -357,7 +365,7 @@ export class HudController {
     keyHint.className = 'dnw-key-hint';
     keyHint.textContent = 'WASD Move • F Vehicle • E Act • G Flyers • C Chalk • Space Chant';
 
-    minimapDock.append(minimapFrame, keyHint);
+    minimapDock.append(this.eventBadgeEl, minimapFrame, keyHint);
 
     // Bottom-Center: Toast & Contextual Action Prompt
     const centerDock = document.createElement('div');
@@ -504,6 +512,7 @@ export class HudController {
     activeStep: MissionStep | null,
     interactionPrompt: string | null,
     speedKmh: number,
+    liveEventLabel?: string | null,
   ): void {
     // Sync dyslexia class globally on document.body
     const dyslexiaOn = state.accessibility.dyslexiaMode;
@@ -542,7 +551,7 @@ export class HudController {
     } else if (state.accessibility.freeRoamMode) {
       objectiveText =
         'Free-Roam Mode — Explore Edwardian streets, ride Trams, and collect History Postcards!';
-    } else if (state.completedSlots.includes(6)) {
+    } else if (state.completedMissions.includes('m6_grand_march') || state.completedSlots.includes(9)) {
       objectiveText =
         'Grand March Complete! Explore freely, collect all 12 Postcards, or open Pause → Report Card.';
     } else {
@@ -642,6 +651,18 @@ export class HudController {
       this.muteBtn.setAttribute('aria-pressed', String(muted));
       this.muteBtn.classList.toggle('is-muted', muted);
       this.muteBtn.textContent = muted ? 'Muted [M]' : 'Sound On [M]';
+    }
+
+    // Live Street Event Minimap Badge
+    const liveEventText = liveEventLabel?.trim() ?? '';
+    if (liveEventText !== this.lastLiveEventText) {
+      this.lastLiveEventText = liveEventText;
+      if (liveEventText) {
+        this.eventBadgeEl.textContent = liveEventText;
+        this.eventBadgeEl.hidden = false;
+      } else {
+        this.eventBadgeEl.hidden = true;
+      }
     }
 
     // Contextual Action Prompt

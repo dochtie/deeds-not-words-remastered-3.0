@@ -76,6 +76,8 @@ export type MissionStepKind =
   | 'chant_challenge'
   | 'grand_march_checkpoint';
 
+export type IndoorSceneId = 'parliament' | 'press_cellar' | 'tea_rooms';
+
 export interface MissionStep {
   id: string;
   kind: MissionStepKind;
@@ -95,6 +97,7 @@ export interface MissionStep {
   windowTargetId?: string;
   chalkAction?: boolean;
   leafletAction?: boolean;
+  indoorScene?: IndoorSceneId;
 }
 
 export interface MissionDef {

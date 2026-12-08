@@ -5,6 +5,7 @@ import type {
   AccessibilitySettings,
   AlertStars,
   DirectorContext,
+  IndoorSceneId,
   MinimapFrameData,
   MissionDef,
   MissionId,
@@ -30,6 +31,7 @@ import {
   getAlternateBranch,
   getMissionById,
 } from './data/missions';
+import { createMrWilliamsNewspaper } from './data/newspapers';
 import { POSTCARDS } from './data/postcards';
 import { GameStore } from './state/store';
 import { MissionDirector } from './core/missionDirector';
@@ -39,6 +41,7 @@ import { buildEdwardianCity } from './world/cityBuilder';
 import { createWorldMarkers } from './world/markers';
 import { ParticleSystem } from './world/particles';
 import { StreetEventDirector } from './world/streetEvents';
+import { IndoorSceneManager } from './world/interiors';
 
 import { InputManager } from './core/input';
 import { PlayerController } from './world/entities/player';
@@ -52,6 +55,7 @@ import { MinimapRenderer } from './ui/minimap';
 import { HudController } from './ui/hud';
 import { ModalController } from './ui/modals';
 import { TimingBarOverlay } from './ui/timingBar';
+import { IndoorMiniGameController } from './ui/indoorMiniGame';
 
 import { installReadOnlyTelemetry } from './core/telemetry';
 
@@ -60,6 +64,40 @@ const VEHICLE_INTERACT_RADIUS_M = 5.5;
 const MISSION_BEACON_INTERACT_RADIUS_M = 7.0;
 const POSTCARD_AUTO_PICKUP_RADIUS_M = 3.2;
 const POSTCARD_INTERACT_PICKUP_RADIUS_M = 4.6;
+
+const OUTDOOR_INDOOR_DOORS: readonly {
+  id: IndoorSceneId;
+  pos: Vec2;
+  radius: number;
+  prompt: string;
+}[] = [
+  {
+    id: 'parliament',
+    pos: { x: 148, z: 132 },
+    radius: 9.5,
+    prompt: '[E] Enter Houses of Parliament (Commons Chamber)',
+  },
+  {
+    id: 'tea_rooms',
+    pos: { x: -150, z: -34 },
+    radius: 7.0,
+    prompt: '[E] Enter WSPU Tea Rooms Parlor',
+  },
+  {
+    id: 'press_cellar',
+    pos: { x: -110, z: 198 },
+    radius: 7.0,
+    prompt: '[E] Enter Secret Royal Mile Printing Cellar',
+  },
+];
+
+const MR_WILLIAMS_NEWSSTAND_POS: Vec2 = { x: -186, z: -185 };
+
+const RECKLESS_DRIVING_REMINDERS: readonly string[] = [
+  'Emergency brake! Citizen leapt clear! Suffragettes NEVER harmed people — reckless driving costs -3% Public Support!',
+  'Mind the pavement! "Watch where you\'re steering!" — Unsafe motoring loses public sympathy (-3% Support, Constable Alert)!',
+  'Safe driving matters! Suffragists & suffragettes protected every bystander — steer carefully (-3% Support)!',
+];
 
 const RADIO_TOAST_LABELS: Readonly<Record<RadioStation, string>> = {
   march_of_women: 'Gramophone: The March of the Women (1911)',
@@ -179,8 +217,17 @@ function bootstrap(): void {
   const vehicles = new VehicleManager(CITY_LAYOUT);
   const npcs = new NpcManager(CITY_LAYOUT);
   const streetEvents = new StreetEventDirector();
+  const interiors = new IndoorSceneManager();
 
-  scene.add(city.root, markers.root, particles.root, player.mesh, vehicles.root, npcs.root);
+  scene.add(
+    city.root,
+    markers.root,
+    particles.root,
+    interiors.root,
+    player.mesh,
+    vehicles.root,
+    npcs.root,
+  );
 
   const timingBar = new TimingBarOverlay(document.getElementById('app') ?? document.body);
 
@@ -209,6 +256,16 @@ function bootstrap(): void {
   let chalkCooldown = 0;
   let disguiseCooldown = 0;
   let timingBarCompletedThisFrame = false;
+
+  // V2.1 Indoor 3D Mission Rooms, Mr Williams Easter Egg & Respectful Traffic Safety state
+  let outdoorReturnPos: Vec2 = { x: CITY_LAYOUT.playerStart.x, z: CITY_LAYOUT.playerStart.z };
+  let outdoorReturnHeading = 0;
+  let indoorMissionScene: IndoorSceneId | null = null;
+  let indoorStepCompletedThisFrame = false;
+  let williamsArticleClaimed = false;
+  let fenderBumpCooldown = 0;
+  let pedestrianSafetyCooldown = 0;
+  let recklessDrivingCount = 0;
 
   // Cached postcard collections (updated only when postcards/save change)
   let collectedPostcardSet = new Set<string>(initialState.collectedPostcards);
@@ -268,8 +325,10 @@ function bootstrap(): void {
     markers.syncPostcards(POSTCARDS, collectedPostcardSet);
     city.setAlertBarricades(st.alertStars);
     city.syncBrokenWindows(new Set<string>(st.brokenWindows ?? []));
-    const activeMission = director.getActiveMission();
-    city.setAtmosphere(activeMission?.atmosphere ?? 'golden_hour', scene);
+    if (interiors.getActiveId() === null) {
+      const activeMission = director.getActiveMission();
+      city.setAtmosphere(activeMission?.atmosphere ?? 'golden_hour', scene);
+    }
   };
 
   const exitVehicleCleanly = (): void => {
@@ -282,6 +341,81 @@ function bootstrap(): void {
     player.setVisible(true);
     store.setActiveVehicle(null, null);
   };
+
+  const enterIndoorRoom = (sceneId: IndoorSceneId, forMissionStep: boolean): void => {
+    exitVehicleCleanly();
+    timingBar.close();
+    outdoorReturnPos = { x: player.position.x, z: player.position.z };
+    outdoorReturnHeading = player.heading;
+    indoorMissionScene = forMissionStep ? sceneId : null;
+
+    city.root.visible = false;
+    vehicles.root.visible = false;
+    npcs.root.visible = false;
+    markers.root.visible = false;
+    particles.root.visible = false;
+
+    const cfg = interiors.enter(sceneId);
+    scene.background = new THREE.Color(cfg.backgroundColor);
+    scene.fog = null;
+
+    player.setVisible(true);
+    player.teleport(cfg.spawnPos, cfg.spawnHeading);
+    soundEngine.playSfx('disguise_swap');
+    hud.showToast(cfg.subtitle, 'info');
+  };
+
+  const exitIndoorRoom = (completedMissionStep: boolean): void => {
+    if (interiors.getActiveId() === null) return;
+    indoorMiniGame.close();
+    interiors.exit();
+
+    city.root.visible = true;
+    vehicles.root.visible = true;
+    npcs.root.visible = true;
+    markers.root.visible = true;
+    particles.root.visible = true;
+
+    scene.fog = new THREE.Fog(0xe8d5b5, 110, 290);
+    const activeMission = director.getActiveMission();
+    city.setAtmosphere(activeMission?.atmosphere ?? 'golden_hour', scene);
+
+    player.teleport(outdoorReturnPos, outdoorReturnHeading);
+    player.setVisible(true);
+    indoorMissionScene = null;
+    if (completedMissionStep) {
+      indoorStepCompletedThisFrame = true;
+    }
+    syncWorldMarkers();
+  };
+
+  const openWilliamsArticle = (): void => {
+    if (!williamsArticleClaimed) {
+      williamsArticleClaimed = true;
+      store.adjustMeters(3, 2);
+    }
+    soundEngine.playSfx('newspaper_press');
+    openNewspaperModal(createMrWilliamsNewspaper(store.getState()), false);
+  };
+
+  const indoorMiniGame = new IndoorMiniGameController(
+    document.getElementById('app') ?? document.body,
+    {
+      onPlaySfx: (name) => soundEngine.playSfx(name),
+      onCancel: () => {
+        hud.showToast('Stepped back — press [E] at the golden ring anytime to continue!', 'info');
+      },
+      onComplete: (sceneId) => {
+        const wasMission = indoorMissionScene === sceneId;
+        exitIndoorRoom(wasMission);
+        if (!wasMission) {
+          store.adjustMeters(2, 2);
+          soundEngine.playSfx('crowd_cheer');
+          hud.showToast('Splendid indoor campaign work! (+2% Support, +2% Press)', 'support');
+        }
+      },
+    },
+  );
 
   const ensureGrandMarchStarted = (): void => {
     if (grandMarchActive) return;
@@ -404,6 +538,7 @@ function bootstrap(): void {
             dyslexiaMode: store.getState().accessibility.dyslexiaMode,
             muted: store.getState().accessibility.muted,
           };
+          exitIndoorRoom(false);
           exitVehicleCleanly();
           stopGrandMarchCleanly();
           npcs.resetBobbiesAfterBail();
@@ -412,6 +547,7 @@ function bootstrap(): void {
           markers.setStreetEvent(null);
           particles.clearChalk();
           timingBar.close();
+          williamsArticleClaimed = false;
           store.resetSave();
           store.setCustomization(customization);
           store.setAccessibility(keepTitleAccessibility);
@@ -441,6 +577,7 @@ function bootstrap(): void {
 
         // If the player switched branches inside a Teacher Jump briefing, reposition safely to the chosen branch
         if (pendingTeacherJumpOrigin !== null && pendingTeacherJumpOrigin !== id) {
+          exitIndoorRoom(false);
           exitVehicleCleanly();
           const landing = computeMissionLandingPos(mission);
           player.teleport(landing, 0);
@@ -475,6 +612,7 @@ function bootstrap(): void {
         timingBar.close();
         const mission = getMissionById(id);
 
+        exitIndoorRoom(false);
         exitVehicleCleanly();
         stopGrandMarchCleanly();
         npcs.resetBobbiesAfterBail();
@@ -503,12 +641,14 @@ function bootstrap(): void {
         tts.stop();
         timingBar.close();
         particles.clearChalk();
+        exitIndoorRoom(false);
         exitVehicleCleanly();
         stopGrandMarchCleanly();
         npcs.resetBobbiesAfterBail();
         npcs.resetCitizens();
         streetEvents.reset();
         markers.setStreetEvent(null);
+        williamsArticleClaimed = false;
         store.resetSave();
 
         const fresh = store.getState();
@@ -628,7 +768,13 @@ function bootstrap(): void {
       if (activeStep.kind === 'interact_point' && dist <= activeStep.radius) {
         let label = '[E] Act — Complete Step';
         let badge = '[E]';
-        if (activeStep.windowTargetId) {
+        if (activeStep.indoorScene === 'parliament') {
+          label = '[E] Enter Houses of Parliament (Commons Chamber)!';
+        } else if (activeStep.indoorScene === 'press_cellar') {
+          label = '[E] Enter Secret Royal Mile Printing Cellar!';
+        } else if (activeStep.indoorScene === 'tea_rooms') {
+          label = '[E] Enter WSPU Tea Rooms Parlor!';
+        } else if (activeStep.windowTargetId) {
           label = '[Q / E] Toss Paper-Wrapped Stone at Empty Ministry Window';
           badge = '[Q]';
         } else if (activeStep.chalkAction) {
@@ -743,6 +889,30 @@ function bootstrap(): void {
           markers.setPrompt(promptWorldPosScratch, '[Q]');
           return `[Q] Toss Paper-Wrapped Stone — ${mw.label} (+Press, -Support)`;
         }
+      }
+    }
+
+    // Priority 2.8: Anytime 3D Indoor Landmarks & Hidden Mr Williams Newsstand Extra Edition
+    if (!activeVeh) {
+      for (let i = 0; i < OUTDOOR_INDOOR_DOORS.length; i += 1) {
+        const door = OUTDOOR_INDOOR_DOORS[i];
+        if (dist2D(px, pz, door.pos.x, door.pos.z) <= door.radius) {
+          promptWorldPosScratch.x = door.pos.x;
+          promptWorldPosScratch.y = 3.2;
+          promptWorldPosScratch.z = door.pos.z;
+          markers.setPrompt(promptWorldPosScratch, '[E]');
+          return door.prompt;
+        }
+      }
+      if (
+        st.alertStars === 0 &&
+        dist2D(px, pz, MR_WILLIAMS_NEWSSTAND_POS.x, MR_WILLIAMS_NEWSSTAND_POS.z) <= 6.8
+      ) {
+        promptWorldPosScratch.x = MR_WILLIAMS_NEWSSTAND_POS.x;
+        promptWorldPosScratch.y = 3.2;
+        promptWorldPosScratch.z = MR_WILLIAMS_NEWSSTAND_POS.z;
+        markers.setPrompt(promptWorldPosScratch, '[E]');
+        return '[E] Read Extra Edition: "Local Teacher Mr Williams Supports Suffragists!"';
       }
     }
 
@@ -874,6 +1044,10 @@ function bootstrap(): void {
     if (leafletRallyCooldown > 0) leafletRallyCooldown = Math.max(0, leafletRallyCooldown - dt);
     if (chalkCooldown > 0) chalkCooldown = Math.max(0, chalkCooldown - dt);
     if (disguiseCooldown > 0) disguiseCooldown = Math.max(0, disguiseCooldown - dt);
+    if (fenderBumpCooldown > 0) fenderBumpCooldown = Math.max(0, fenderBumpCooldown - dt);
+    if (pedestrianSafetyCooldown > 0) {
+      pedestrianSafetyCooldown = Math.max(0, pedestrianSafetyCooldown - dt);
+    }
 
     // Interactive Timing Mini-Bar Overlay (pauses movement cleanly until struck or cancelled)
     if (timingBar.isOpen()) {
@@ -887,6 +1061,24 @@ function bootstrap(): void {
         city.update(dt);
         particles.update(dt, city.chimneyTops);
         markers.update(dt);
+        if (renderer && webglOk) {
+          renderer.render(scene, camera);
+          lastDrawCalls = renderer.info.render.calls;
+        }
+        return;
+      }
+    }
+
+    // Interactive Indoor Mini-Game Overlay (pauses movement cleanly; [Esc] cancels mini-game)
+    if (indoorMiniGame.isOpen()) {
+      indoorMiniGame.update(dt);
+      interiors.update(dt);
+      if (snap.pauseJustPressed) {
+        indoorMiniGame.cancel();
+      } else if (snap.jumpOrAction || snap.interactJustPressed) {
+        indoorMiniGame.handleActionKey();
+      }
+      if (interiors.getActiveId() !== null) {
         if (renderer && webglOk) {
           renderer.render(scene, camera);
           lastDrawCalls = renderer.info.render.calls;
@@ -924,6 +1116,48 @@ function bootstrap(): void {
       cycleRadioStation();
     }
 
+    // === V2.1 INDOOR 3D MISSION ROOM LOOP (Parliament / Press Cellar / Tea Rooms) ===
+    const activeInteriorId = interiors.getActiveId();
+    if (activeInteriorId !== null) {
+      const roomCfg = interiors.getActiveConfig()!;
+      interiors.update(dt);
+      player.updateIndoor(dt, snap, camera, roomCfg);
+
+      const hotspot = interiors.findNearbyHotspot(player.position);
+      if (hotspot && snap.interactJustPressed) {
+        if (hotspot.id === 'primary_game') {
+          player.triggerWave(activeInteriorId === 'parliament' ? 'megaphone' : 'placard');
+          indoorMiniGame.open(activeInteriorId);
+        } else if (hotspot.id === 'williams_article') {
+          openWilliamsArticle();
+        } else if (hotspot.id === 'exit_door') {
+          exitIndoorRoom(false);
+          hud.showToast('Stepped back outside into Edwardian Edinburgh.', 'info');
+          if (renderer && webglOk) {
+            renderer.render(scene, camera);
+            lastDrawCalls = renderer.info.render.calls;
+          }
+          return;
+        }
+      }
+
+      const indoorPrompt = hotspot
+        ? hotspot.prompt
+        : 'Explore with WASD • Stand in a glowing golden ring and press [E]!';
+      hud.update(
+        store.getState(),
+        director.getActiveStep(),
+        indoorPrompt,
+        0,
+        `🏛 INDOORS • ${roomCfg.title}`,
+      );
+      if (renderer && webglOk) {
+        renderer.render(scene, camera);
+        lastDrawCalls = renderer.info.render.calls;
+      }
+      return;
+    }
+
     // Vehicle Boarding / Dismounting ([F])
     if (snap.vehicleJustPressed) {
       const currentVeh = vehicles.getActiveVehicle();
@@ -957,20 +1191,61 @@ function bootstrap(): void {
       }
     }
 
-    // Update Vehicles, Trams & Ambient Cruising Cabs (passing player.position so cabs brake politely!)
+    // Update Vehicles, Trams & 12 Ambient Cruising Cars (passing player.position so traffic brakes politely!)
     const vehRes = vehicles.update(dt, snap, store.getState().alertStars, player.position);
     if (vehRes.hornTriggered) {
       soundEngine.playSfx(vehRes.hornTriggered);
     }
+    if (vehRes.fenderBump && fenderBumpCooldown <= 0) {
+      fenderBumpCooldown = 2.6;
+      soundEngine.playSfx('car_horn');
+      hud.showToast(
+        'Fender bump! "Mind the brass headlamp, driver!" — Keep a steady speed in Edwardian traffic!',
+        'info',
+      );
+    }
 
     // Update Player Controller & Chase Camera
     const activeVeh = vehicles.getActiveVehicle();
-    if (activeVeh) {
-      followTargetScratch.pos.x = activeVeh.x;
-      followTargetScratch.pos.z = activeVeh.z;
-      followTargetScratch.heading = activeVeh.heading;
-      followTargetScratch.speed = activeVeh.speed;
-      followTargetScratch.kind = activeVeh.kind;
+    if (activeVeh && activeVeh.kind !== 'tram') {
+      const vehRadius = activeVeh.kind === 'bicycle' ? 0.65 : activeVeh.kind === 'delivery_van' ? 1.5 : 1.4;
+      const pedCol = npcs.checkVehicleCitizenCollisions(
+        { x: activeVeh.x, z: activeVeh.z },
+        activeVeh.heading,
+        activeVeh.speed,
+        vehRadius,
+      );
+      if (pedCol.collided) {
+        // Auto-brake safety governor: physically impossible to squash or drive through any citizen!
+        vehicles.applyEmergencyBrake();
+        if (pedestrianSafetyCooldown <= 0) {
+          pedestrianSafetyCooldown = 3.5;
+          const msg =
+            RECKLESS_DRIVING_REMINDERS[recklessDrivingCount % RECKLESS_DRIVING_REMINDERS.length];
+          recklessDrivingCount += 1;
+          soundEngine.playSfx('car_horn');
+          soundEngine.playSfx('whistle');
+          store.adjustMeters(-3, 0);
+          const stNow = store.getState();
+          if (!stNow.accessibility.noArrestMode) {
+            const targetStars = (recklessDrivingCount >= 2 ? 2 : 1) as AlertStars;
+            if (stNow.alertStars < targetStars) {
+              store.setAlertStars(targetStars);
+              city.setAlertBarricades(targetStars);
+            }
+          }
+          hud.showToast(msg, 'alert');
+        }
+      }
+    }
+
+    const activeVehAfterSafety = vehicles.getActiveVehicle();
+    if (activeVehAfterSafety) {
+      followTargetScratch.pos.x = activeVehAfterSafety.x;
+      followTargetScratch.pos.z = activeVehAfterSafety.z;
+      followTargetScratch.heading = activeVehAfterSafety.heading;
+      followTargetScratch.speed = activeVehAfterSafety.speed;
+      followTargetScratch.kind = activeVehAfterSafety.kind;
       player.update(dt, snap, camera, store.getState().alertStars, followTargetScratch);
     } else {
       player.update(dt, snap, camera, store.getState().alertStars);
@@ -1117,6 +1392,8 @@ function bootstrap(): void {
 
     // Update MissionDirector (Safe Houses, Heat Decay, Active Mission Steps, Rewards)
     let missionConsumedWindowAction = false;
+    let enteredIndoorThisFrame = false;
+    let missionConsumedInteract = false;
     if (!openedBriefingThisFrame && store.getState().screen === 'playing') {
       const stepBeforeUpdate = director.getActiveStep();
       let effectiveInteract = snap.interactJustPressed && !disguiseUsedThisFrame;
@@ -1130,7 +1407,16 @@ function bootstrap(): void {
         );
         const inRange = stepDist <= stepBeforeUpdate.radius;
 
-        if (inRange && stepBeforeUpdate.windowTargetId && (snap.stoneJustPressed || effectiveInteract)) {
+        if (inRange && stepBeforeUpdate.indoorScene) {
+          if (indoorStepCompletedThisFrame) {
+            effectiveInteract = true;
+            indoorStepCompletedThisFrame = false;
+          } else if (effectiveInteract) {
+            effectiveInteract = false;
+            enteredIndoorThisFrame = true;
+            enterIndoorRoom(stepBeforeUpdate.indoorScene, true);
+          }
+        } else if (inRange && stepBeforeUpdate.windowTargetId && (snap.stoneJustPressed || effectiveInteract)) {
           effectiveInteract = true;
           missionConsumedWindowAction = true;
         } else if (inRange && stepBeforeUpdate.chalkAction && (snap.chalkJustPressed || effectiveInteract)) {
@@ -1146,6 +1432,7 @@ function bootstrap(): void {
             timingBarCompletedThisFrame = false;
           } else if (effectiveInteract) {
             effectiveInteract = false;
+            missionConsumedInteract = true;
             timingBar.open(stepBeforeUpdate.timingLabel ?? 'Steady Hands!', () => {
               timingBarCompletedThisFrame = true;
               particles.spawnCheerSparkles({
@@ -1158,6 +1445,23 @@ function bootstrap(): void {
         }
       }
 
+      if (enteredIndoorThisFrame) {
+        const roomCfg = interiors.getActiveConfig()!;
+        player.updateIndoor(0, snap, camera, roomCfg);
+        hud.update(
+          store.getState(),
+          director.getActiveStep(),
+          'Explore with WASD • Stand in a glowing golden ring and press [E]!',
+          0,
+          `🏛 INDOORS • ${roomCfg.title}`,
+        );
+        if (renderer && webglOk) {
+          renderer.render(scene, camera);
+          lastDrawCalls = renderer.info.render.calls;
+        }
+        return;
+      }
+
       directorCtxScratch.playerPos = player.position;
       directorCtxScratch.activeVehicleKind = store.getState().activeVehicleKind;
       directorCtxScratch.interactPressed = effectiveInteract;
@@ -1167,6 +1471,9 @@ function bootstrap(): void {
       directorCtxScratch.dt = dt;
 
       const events = director.update(directorCtxScratch);
+      if (events.length > 0 && effectiveInteract) {
+        missionConsumedInteract = true;
+      }
       let markersDirty = false;
 
       for (let i = 0; i < events.length; i += 1) {
@@ -1256,6 +1563,52 @@ function bootstrap(): void {
 
       if (markersDirty) {
         syncWorldMarkers();
+      }
+    }
+
+    // --- V2.1 Mechanic: Anytime 3D Indoor Doors & Hidden Princes Parade Mr Williams Extra Edition ---
+    if (
+      !openedBriefingThisFrame &&
+      !enteredIndoorThisFrame &&
+      !missionConsumedInteract &&
+      !disguiseUsedThisFrame &&
+      snap.interactJustPressed &&
+      !activeVeh &&
+      store.getState().screen === 'playing'
+    ) {
+      let handledIndoorOrPaper = false;
+      for (let i = 0; i < OUTDOOR_INDOOR_DOORS.length; i += 1) {
+        const door = OUTDOOR_INDOOR_DOORS[i];
+        if (dist2D(player.position.x, player.position.z, door.pos.x, door.pos.z) <= door.radius) {
+          handledIndoorOrPaper = true;
+          enterIndoorRoom(door.id, false);
+          const roomCfg = interiors.getActiveConfig()!;
+          player.updateIndoor(0, snap, camera, roomCfg);
+          hud.update(
+            store.getState(),
+            director.getActiveStep(),
+            'Explore with WASD • Stand in a glowing golden ring and press [E]!',
+            0,
+            `🏛 INDOORS • ${roomCfg.title}`,
+          );
+          if (renderer && webglOk) {
+            renderer.render(scene, camera);
+            lastDrawCalls = renderer.info.render.calls;
+          }
+          return;
+        }
+      }
+      if (
+        !handledIndoorOrPaper &&
+        store.getState().alertStars === 0 &&
+        dist2D(
+          player.position.x,
+          player.position.z,
+          MR_WILLIAMS_NEWSSTAND_POS.x,
+          MR_WILLIAMS_NEWSSTAND_POS.z,
+        ) <= 6.8
+      ) {
+        openWilliamsArticle();
       }
     }
 
@@ -1383,9 +1736,23 @@ function bootstrap(): void {
     markers.update(dt);
 
     // Update HUD & Live Rotating 2D GTA Minimap
+    const activeStreetEv = streetEvents.getActive();
+    let liveEventLabel: string | null = null;
+    if (activeStreetEv && latestState.screen === 'playing') {
+      const distM = Math.round(
+        dist2D(
+          player.position.x,
+          player.position.z,
+          activeStreetEv.def.pos.x,
+          activeStreetEv.def.pos.z,
+        ),
+      );
+      liveEventLabel = `★ LIVE EVENT • ${activeStreetEv.def.districtLabel} (${distM}m)`;
+    }
+
     const latestVeh = vehicles.getActiveVehicle();
     const speedKmh = latestVeh ? Math.abs(latestVeh.speed) * 3.6 : 0;
-    hud.update(latestState, activeStep, promptText, speedKmh);
+    hud.update(latestState, activeStep, promptText, speedKmh, liveEventLabel);
 
     if (activeStep) {
       waypointScratch.x = activeStep.interactPos.x;
@@ -1421,7 +1788,6 @@ function bootstrap(): void {
       minimapFrameScratch.waypoint = null;
     }
 
-    const activeStreetEv = streetEvents.getActive();
     minimapFrameScratch.streetEvent = activeStreetEv ? activeStreetEv.def.pos : null;
     minimapFrameScratch.playerX = player.position.x;
     minimapFrameScratch.playerZ = player.position.z;

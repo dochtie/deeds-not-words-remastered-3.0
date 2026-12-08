@@ -309,6 +309,13 @@ const AMBIENT_CAB_LOOP_A: readonly Vec2[] = [
   { x: -194, z: 194 },
 ];
 
+const AMBIENT_CAB_LOOP_A_REV: readonly Vec2[] = [
+  { x: -206, z: 206 },
+  { x: 206, z: 206 },
+  { x: 206, z: -206 },
+  { x: -206, z: -206 },
+];
+
 const AMBIENT_CAB_LOOP_B: readonly Vec2[] = [
   { x: 194, z: 6 },
   { x: -194, z: 6 },
@@ -316,6 +323,34 @@ const AMBIENT_CAB_LOOP_B: readonly Vec2[] = [
   { x: 6, z: -194 },
   { x: 6, z: 194 },
   { x: 194, z: 194 },
+];
+
+const AMBIENT_CAB_LOOP_C: readonly Vec2[] = [
+  { x: -6, z: -194 },
+  { x: -6, z: 194 },
+  { x: 194, z: 194 },
+  { x: 194, z: -6 },
+  { x: -194, z: -6 },
+  { x: -194, z: -194 },
+];
+
+const AMBIENT_CAB_TINTS: readonly number[] = [
+  0xdbe4f0, // Classic dark navy cab
+  0xe8c7b8, // Claret burgundy tourer
+  0xc8dfd0, // Bottle green motorcar
+  0xf2e8d4, // Warm cream Edwardian limousine
+  0xc9d7e4, // Slate blue roadster
+  0xe5d3ad, // Antique ochre motorcar
+];
+
+const PARKED_CAR_TINTS: readonly number[] = [
+  0xffffff, // WSPU campaign green (original)
+  0xd89aa2, // Burgundy roadster
+  0xa4bdd8, // Royal navy tourer
+  0xeadcb8, // Cream Edwardian tourer
+  0x98cbb4, // Highland teal motorcar
+  0xd9b88c, // Ochre motorcar
+  0xb6bcc8, // Slate grey tourer
 ];
 
 export class VehicleManager {
@@ -333,12 +368,13 @@ export class VehicleManager {
   private readonly shadowInst: THREE.InstancedMesh;
   private readonly wheelInst: THREE.InstancedMesh;
   private readonly bikeBodyInst: THREE.InstancedMesh | null = null;
+  private readonly motorcarBodyInst: THREE.InstancedMesh | null = null;
   private readonly tramBodyInst: THREE.InstancedMesh;
   private readonly ambientCabInst: THREE.InstancedMesh;
 
   // Reusable scratch objects (zero per-frame allocations)
   private readonly dummy = new THREE.Object3D();
-  private readonly updateResult: { hornTriggered?: SfxName } = {};
+  private readonly updateResult: { hornTriggered?: SfxName; fenderBump?: boolean } = {};
 
   constructor(layout: CityLayout) {
     this.layout = layout;
@@ -362,6 +398,7 @@ export class VehicleManager {
 
     // Count instances per class so InstancedMeshes are exact-sized
     let bikeCount = 0;
+    let motorcarCount = 0;
     let totalWheels = 0;
     for (let i = 0; i < layout.vehicleSpawns.length; i += 1) {
       const sp = layout.vehicleSpawns[i];
@@ -369,13 +406,14 @@ export class VehicleManager {
         bikeCount += 1;
         totalWheels += BIKE_WHEELS.length;
       } else if (sp.kind === 'motorcar') {
+        motorcarCount += 1;
         totalWheels += CAR_WHEELS.length;
       } else {
         totalWheels += VAN_WHEELS.length;
       }
     }
     const tramCount = 3;
-    const ambientCabCount = 4;
+    const ambientCabCount = 12;
     totalWheels += tramCount * TRAM_WHEELS.length + ambientCabCount * CAR_WHEELS.length;
     const totalVehicles = layout.vehicleSpawns.length + tramCount + ambientCabCount;
 
@@ -546,10 +584,20 @@ export class VehicleManager {
     this.tramBodyInst.frustumCulled = false;
     this.root.add(this.tramBodyInst);
 
-    // Instantiate depot vehicles from layout.vehicleSpawns
+    // 4b. Sculpted 1910 Open-Top Motorcar Body (1 InstancedMesh draw call for ALL borrowable motorcars!)
+    if (motorcarCount > 0) {
+      const carGeo = this.buildMotorcarBodyGeometry();
+      this.motorcarBodyInst = new THREE.InstancedMesh(carGeo, vertexColorMat, motorcarCount);
+      this.motorcarBodyInst.name = 'borrowable_edwardian_motorcars';
+      this.motorcarBodyInst.frustumCulled = false;
+      this.root.add(this.motorcarBodyInst);
+    }
+
+    // Instantiate depot & curbside vehicles from layout.vehicleSpawns
     let nextWheelIdx = 0;
     let nextShadowIdx = 0;
     let nextBikeIdx = 0;
+    let nextCarIdx = 0;
 
     for (let i = 0; i < layout.vehicleSpawns.length; i += 1) {
       const sp = layout.vehicleSpawns[i];
@@ -562,8 +610,22 @@ export class VehicleManager {
         nextBikeIdx += 1;
         mounts = BIKE_WHEELS;
       } else if (sp.kind === 'motorcar') {
-        group = this.buildMotorcarMesh(vertexColorMat, buntingMat);
-        this.root.add(group);
+        instIndex = nextCarIdx;
+        if (this.motorcarBodyInst) {
+          this.motorcarBodyInst.setColorAt(
+            instIndex,
+            new THREE.Color(PARKED_CAR_TINTS[instIndex % PARKED_CAR_TINTS.length]),
+          );
+        }
+        if (sp.id === 'veh_motorcar_wspu') {
+          // Iconic purple-white-green WSPU bunting wrapping the HQ campaign motorcar
+          group = new THREE.Group();
+          const bunting = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.3, 2.75), buntingMat);
+          bunting.position.set(0, 0.94, -0.2);
+          group.add(bunting);
+          this.root.add(group);
+        }
+        nextCarIdx += 1;
         mounts = CAR_WHEELS;
       } else {
         group = this.buildDeliveryVanMesh(vertexColorMat, vanBannerMat);
@@ -605,6 +667,9 @@ export class VehicleManager {
       });
       nextShadowIdx += 1;
       nextWheelIdx += mounts.length;
+    }
+    if (this.motorcarBodyInst?.instanceColor) {
+      this.motorcarBodyInst.instanceColor.needsUpdate = true;
     }
 
     // Instantiate 3 live autonomous Double-Decker Edwardian Trams (Tram 1 rolls right past Bookshop/Princes Parade shortly after launch!)
@@ -649,17 +714,17 @@ export class VehicleManager {
       nextWheelIdx += TRAM_WHEELS.length;
     }
 
-    // 5. Ambient Cruising Edwardian Motor Cabs / Touring Cars (1 merged vertex-colored draw call for all 4!)
+    // 5. Ambient Cruising Edwardian Motor Cabs / Touring Cars (1 merged vertex-colored draw call for all 12!)
     const cabBox = (w: number, h: number, d: number, x: number, y: number, z: number, color: number) => {
       const g = new THREE.BoxGeometry(w, h, d);
       g.translate(x, y, z);
       return { geo: g, color };
     };
     const cabGeo = mergeColoredGeos([
-      cabBox(1.76, 0.48, 3.65, 0, 0.72, 0, 0x1e2636), // Navy-black chassis
-      cabBox(1.52, 0.56, 1.32, 0, 1.12, 1.02, 0x26344a), // Sculpted engine bonnet
-      cabBox(1.62, 1.02, 1.65, 0, 1.46, -0.58, 0x2a1f1d), // Enclosed passenger cabin
-      cabBox(1.68, 0.14, 1.75, 0, 2.02, -0.58, 0x161418), // Flat Edwardian cab roof
+      cabBox(1.76, 0.48, 3.65, 0, 0.72, 0, 0x3b485c), // Paintable chassis
+      cabBox(1.52, 0.56, 1.32, 0, 1.12, 1.02, 0x4b5c74), // Sculpted engine bonnet
+      cabBox(1.62, 1.02, 1.65, 0, 1.46, -0.58, 0x453532), // Enclosed passenger cabin
+      cabBox(1.68, 0.14, 1.75, 0, 2.02, -0.58, 0x1a181c), // Flat Edwardian cab roof
       cabBox(1.48, 0.58, 1.1, 0, 1.52, -0.58, 0x9ec5db), // Glazed side windows
       cabBox(1.36, 0.58, 0.18, 0, 1.02, 1.74, 0xd9a83c), // Brass radiator grille
       cabBox(0.28, 0.28, 0.22, -0.62, 1.02, 1.78, 0xffe48a), // Glowing brass headlamps
@@ -676,19 +741,29 @@ export class VehicleManager {
     this.ambientCabInst.frustumCulled = false;
     this.root.add(this.ambientCabInst);
 
-    const cabStarts: { waypoints: readonly Vec2[]; idx: number; maxSpeed: number }[] = [
-      { waypoints: AMBIENT_CAB_LOOP_A, idx: 0, maxSpeed: 9.5 },
-      { waypoints: AMBIENT_CAB_LOOP_A, idx: 2, maxSpeed: 10.2 },
-      { waypoints: AMBIENT_CAB_LOOP_B, idx: 0, maxSpeed: 9.2 },
-      { waypoints: AMBIENT_CAB_LOOP_B, idx: 3, maxSpeed: 9.8 },
+    const cabStarts: { waypoints: readonly Vec2[]; idx: number; frac: number; maxSpeed: number }[] = [
+      { waypoints: AMBIENT_CAB_LOOP_A, idx: 0, frac: 0.15, maxSpeed: 9.6 },
+      { waypoints: AMBIENT_CAB_LOOP_A, idx: 1, frac: 0.45, maxSpeed: 10.4 },
+      { waypoints: AMBIENT_CAB_LOOP_A, idx: 2, frac: 0.2, maxSpeed: 9.4 },
+      { waypoints: AMBIENT_CAB_LOOP_A, idx: 3, frac: 0.55, maxSpeed: 10.0 },
+      { waypoints: AMBIENT_CAB_LOOP_A_REV, idx: 0, frac: 0.3, maxSpeed: 9.2 },
+      { waypoints: AMBIENT_CAB_LOOP_A_REV, idx: 2, frac: 0.1, maxSpeed: 9.9 },
+      { waypoints: AMBIENT_CAB_LOOP_A_REV, idx: 3, frac: 0.5, maxSpeed: 9.5 },
+      { waypoints: AMBIENT_CAB_LOOP_B, idx: 0, frac: 0.25, maxSpeed: 9.1 },
+      { waypoints: AMBIENT_CAB_LOOP_B, idx: 2, frac: 0.5, maxSpeed: 9.7 },
+      { waypoints: AMBIENT_CAB_LOOP_B, idx: 4, frac: 0.35, maxSpeed: 10.1 },
+      { waypoints: AMBIENT_CAB_LOOP_C, idx: 0, frac: 0.35, maxSpeed: 9.3 },
+      { waypoints: AMBIENT_CAB_LOOP_C, idx: 3, frac: 0.4, maxSpeed: 9.8 },
     ];
     for (let i = 0; i < ambientCabCount; i += 1) {
       const cfg = cabStarts[i];
       const startPt = cfg.waypoints[cfg.idx];
       const nextPt = cfg.waypoints[(cfg.idx + 1) % cfg.waypoints.length];
+      const sx = startPt.x + (nextPt.x - startPt.x) * cfg.frac;
+      const sz = startPt.z + (nextPt.z - startPt.z) * cfg.frac;
       this.ambientCabs.push({
-        x: startPt.x,
-        z: startPt.z,
+        x: sx,
+        z: sz,
         heading: Math.atan2(nextPt.x - startPt.x, nextPt.z - startPt.z),
         speed: cfg.maxSpeed,
         maxSpeed: cfg.maxSpeed,
@@ -698,8 +773,15 @@ export class VehicleManager {
         shadowIndex: nextShadowIdx,
         wheelStart: nextWheelIdx,
       });
+      this.ambientCabInst.setColorAt(
+        i,
+        new THREE.Color(AMBIENT_CAB_TINTS[i % AMBIENT_CAB_TINTS.length]),
+      );
       nextShadowIdx += 1;
       nextWheelIdx += CAR_WHEELS.length;
+    }
+    if (this.ambientCabInst.instanceColor) {
+      this.ambientCabInst.instanceColor.needsUpdate = true;
     }
 
     this.syncAllVisuals();
@@ -796,14 +878,28 @@ export class VehicleManager {
     return this.snapshots;
   }
 
+  /**
+   * Safety governor triggered if a speeding vehicle brushes close to a pedestrian:
+   * immediately brakes the car to zero so pupils can never run over or squash anyone!
+   */
+  applyEmergencyBrake(): void {
+    const v = this.activeVehicle;
+    if (!v || v.kind === 'tram') return;
+    v.speed = 0;
+    v.vx *= 0.1;
+    v.vz *= 0.1;
+    v.snapshot.speed = 0;
+  }
+
   update(
     dt: number,
     input: InputSnapshot,
     activeAlert: AlertStars,
     playerPos?: Vec2,
-  ): { hornTriggered?: SfxName } {
+  ): { hornTriggered?: SfxName; fenderBump?: boolean } {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
     this.updateResult.hornTriggered = undefined;
+    this.updateResult.fenderBump = false;
 
     if (this.hornCooldown > 0) {
       this.hornCooldown = Math.max(0, this.hornCooldown - safeDt);
@@ -828,8 +924,59 @@ export class VehicleManager {
       } else {
         this.updateRoadVehicle(v, safeDt, v.occupied ? input : null, activeAlert);
       }
+    }
 
-      // Sync pre-allocated snapshot in place
+    this.updateAmbientCabs(safeDt, playerPos);
+
+    // Gentle non-violent Vehicle-to-Vehicle Bumper Separation (active car vs parked & cruising cars)
+    if (this.activeVehicle && this.activeVehicle.kind !== 'tram') {
+      const av = this.activeVehicle;
+      const aRad = VEHICLE_SPECS[av.kind].radius;
+      const movingFast = Math.abs(av.speed) > 2.4;
+
+      for (let i = 0; i < this.vehicles.length; i += 1) {
+        const other = this.vehicles[i];
+        if (other === av) continue;
+        const minDist = aRad + VEHICLE_SPECS[other.kind].radius + 0.35;
+        const dx = av.x - other.x;
+        const dz = av.z - other.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < minDist && dist > 1e-4) {
+          const push = minDist - dist;
+          av.x = clamp(av.x + (dx / dist) * push, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+          av.z = clamp(av.z + (dz / dist) * push, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+          av.speed *= -0.22;
+          av.vx *= -0.22;
+          av.vz *= -0.22;
+          if (movingFast) {
+            this.updateResult.fenderBump = true;
+          }
+        }
+      }
+
+      for (let i = 0; i < this.ambientCabs.length; i += 1) {
+        const cab = this.ambientCabs[i];
+        const minDist = aRad + 1.55;
+        const dx = av.x - cab.x;
+        const dz = av.z - cab.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < minDist && dist > 1e-4) {
+          const push = minDist - dist;
+          av.x = clamp(av.x + (dx / dist) * push, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+          av.z = clamp(av.z + (dz / dist) * push, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+          av.speed *= -0.25;
+          av.vx *= -0.25;
+          av.vz *= -0.25;
+          cab.speed = 0;
+          if (movingFast) {
+            this.updateResult.fenderBump = true;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < this.vehicles.length; i += 1) {
+      const v = this.vehicles[i];
       v.snapshot.x = v.x;
       v.snapshot.z = v.z;
       v.snapshot.heading = v.heading;
@@ -837,7 +984,6 @@ export class VehicleManager {
       v.snapshot.occupied = v.occupied;
     }
 
-    this.updateAmbientCabs(safeDt, playerPos);
     this.syncAllVisuals();
     return this.updateResult;
   }
@@ -862,7 +1008,7 @@ export class VehicleManager {
       while (dH < -Math.PI) dH += Math.PI * 2;
       cab.heading += clamp(dH, -2.2 * dt, 2.2 * dt);
 
-      // Politely brake to 0 if player or another vehicle is within 10.5m ahead
+      // Politely brake to 0 if player, parked car, or another cruising cab is ahead
       let blocked = false;
       const fx = Math.sin(cab.heading);
       const fz = Math.cos(cab.heading);
@@ -881,7 +1027,20 @@ export class VehicleManager {
           const vx = v.x - cab.x;
           const vz = v.z - cab.z;
           const vDist = Math.hypot(vx, vz);
-          if (vDist < 11.5 && vx * fx + vz * fz > 0) {
+          if (vDist < 10.5 && vx * fx + vz * fz > 1.0) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) {
+        for (let j = 0; j < this.ambientCabs.length; j += 1) {
+          if (j === i) continue;
+          const other = this.ambientCabs[j];
+          const ox = other.x - cab.x;
+          const oz = other.z - cab.z;
+          const oDist = Math.hypot(ox, oz);
+          if (oDist < 11.0 && ox * fx + oz * fz > 2.0) {
             blocked = true;
             break;
           }
@@ -1067,6 +1226,18 @@ export class VehicleManager {
           dummy.updateMatrix();
           this.bikeBodyInst.setMatrixAt(v.instIndex, dummy.matrix);
         }
+      } else if (v.kind === 'motorcar') {
+        if (this.motorcarBodyInst && v.instIndex >= 0) {
+          dummy.position.set(v.x, 0, v.z);
+          dummy.rotation.set(0, v.heading, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          this.motorcarBodyInst.setMatrixAt(v.instIndex, dummy.matrix);
+        }
+        if (v.group) {
+          v.group.position.set(v.x, 0, v.z);
+          v.group.rotation.y = v.heading;
+        }
       } else if (v.kind === 'tram') {
         // Double-decker Edwardian tram (1 merged vertex-colored instanced mesh)
         dummy.scale.set(1, 1, 1);
@@ -1114,17 +1285,12 @@ export class VehicleManager {
     this.shadowInst.instanceMatrix.needsUpdate = true;
     this.wheelInst.instanceMatrix.needsUpdate = true;
     if (this.bikeBodyInst) this.bikeBodyInst.instanceMatrix.needsUpdate = true;
+    if (this.motorcarBodyInst) this.motorcarBodyInst.instanceMatrix.needsUpdate = true;
     this.tramBodyInst.instanceMatrix.needsUpdate = true;
     this.ambientCabInst.instanceMatrix.needsUpdate = true;
   }
 
-  private buildMotorcarMesh(
-    vertexColorMat: THREE.MeshLambertMaterial,
-    buntingMat: THREE.MeshLambertMaterial,
-  ): THREE.Group {
-    const group = new THREE.Group();
-    group.name = 'wspu_motorcar';
-
+  private buildMotorcarBodyGeometry(): THREE.BufferGeometry {
     const part = (
       w: number,
       h: number,
@@ -1141,20 +1307,20 @@ export class VehicleManager {
       return { geo: g, color };
     };
 
-    const WSPU_GREEN = 0x185c3a;
-    const DARK_GREEN = 0x104028;
+    const BODY_TONE = 0x26744c;
+    const BONNET_TONE = 0x1b5638;
     const LEATHER = 0x5c341d;
     const BRASS = 0xe0b243;
     const LAMP_GLOW = 0xffe694;
     const GLASS = 0x9fd0e6;
     const IRON = 0x1f2126;
 
-    // Sculpted 1910 WSPU Open-Top Tourer (1 merged vertex-colored draw call!)
-    const bodyMerged = mergeColoredGeos([
+    // Sculpted 1910 Open-Top Edwardian Tourer (1 merged vertex-colored instanced draw call!)
+    return mergeColoredGeos([
       // Lower chassis tub & stepped open-top cabin walls
-      part(1.76, 0.56, 3.65, 0, 0.78, -0.05, WSPU_GREEN),
-      part(1.48, 0.54, 1.38, 0, 1.18, 1.06, DARK_GREEN), // Tapered engine bonnet
-      part(1.66, 0.36, 0.24, 0, 1.24, -1.72, WSPU_GREEN), // Rear deck backrest rail
+      part(1.76, 0.56, 3.65, 0, 0.78, -0.05, BODY_TONE),
+      part(1.48, 0.54, 1.38, 0, 1.18, 1.06, BONNET_TONE), // Tapered engine bonnet
+      part(1.66, 0.36, 0.24, 0, 1.24, -1.72, BODY_TONE), // Rear deck backrest rail
       // Running boards & curved Edwardian mudguard fenders over all 4 wheels
       part(0.3, 0.1, 2.75, -0.98, 0.62, 0.05, IRON),
       part(0.3, 0.1, 2.75, 0.98, 0.62, 0.05, IRON),
@@ -1182,14 +1348,6 @@ export class VehicleManager {
       part(0.84, 0.84, 0.22, 0, 1.12, -1.94, IRON),
       part(0.46, 0.46, 0.25, 0, 1.12, -1.94, BRASS),
     ]);
-    group.add(new THREE.Mesh(bodyMerged, vertexColorMat));
-
-    // Purple-White-Green WSPU campaign bunting wrapping both sides (1 draw call)
-    const bunting = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.3, 2.75), buntingMat);
-    bunting.position.set(0, 0.94, -0.2);
-    group.add(bunting);
-
-    return group;
   }
 
   private buildDeliveryVanMesh(

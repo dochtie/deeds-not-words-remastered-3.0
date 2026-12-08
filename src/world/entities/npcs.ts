@@ -85,6 +85,7 @@ interface CitizenAgent {
   waitTimer: number;
   rallied: boolean;
   cheerTimer: number;
+  startleTimer: number;
   coatColor: number;
   hatColor: number;
   skinColor: number;
@@ -488,6 +489,7 @@ export class NpcManager {
           waitTimer: rand() * 2.5,
           rallied: false,
           cheerTimer: 0,
+          startleTimer: 0,
           coatColor,
           hatColor,
           skinColor,
@@ -825,8 +827,75 @@ export class NpcManager {
     for (let i = 0; i < this.citizens.length; i += 1) {
       this.citizens[i].rallied = false;
       this.citizens[i].cheerTimer = 0;
+      this.citizens[i].startleTimer = 0;
     }
     this.syncAllInstances();
+  }
+
+  /**
+   * Respectful Historical Traffic Safety:
+   * - Citizens briskly sidestep approaching cars well in advance (zero squashing!).
+   * - If a fast-moving vehicle still brushes close, the citizen leaps nimbly onto the
+   *   pavement with an indignantly raised arm and returns { collided: true } so the game
+   *   emergency-brakes the car and applies a Public Support / Constable Alert reminder.
+   */
+  checkVehicleCitizenCollisions(
+    vehPos: Vec2,
+    vehHeading: number,
+    vehSpeed: number,
+    vehRadius: number,
+  ): { collided: boolean; citizenPos: Vec2 | null } {
+    const absSpeed = Math.abs(vehSpeed);
+    if (absSpeed < 2.2) {
+      return { collided: false, citizenPos: null };
+    }
+
+    const fx = Math.sin(vehHeading);
+    const fz = Math.cos(vehHeading);
+    const rx = -Math.cos(vehHeading);
+    const rz = Math.sin(vehHeading);
+    const warnDist = 5.6;
+    const hitDist = vehRadius + 1.15;
+
+    let collided = false;
+    let hitPos: Vec2 | null = null;
+
+    for (let i = 0; i < this.citizens.length; i += 1) {
+      const c = this.citizens[i];
+      const dx = c.x - vehPos.x;
+      const dz = c.z - vehPos.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > warnDist * warnDist) continue;
+
+      const dist = Math.sqrt(Math.max(distSq, 1e-6));
+      const sideSign = dx * rx + dz * rz >= 0 ? 1 : -1;
+
+      if (dist <= hitDist) {
+        // Nimble Edwardian leap sideways clear onto the pavement — zero injury!
+        const leapX = c.x + rx * sideSign * 2.6 + (dx / dist) * 0.9;
+        const leapZ = c.z + rz * sideSign * 2.6 + (dz / dist) * 0.9;
+        const safe = resolveCircleAABB(c.x, c.z, leapX, leapZ, 0.5, 0);
+        c.x = safe.x;
+        c.z = safe.z;
+        c.heading = Math.atan2(vehPos.x - c.x, vehPos.z - c.z);
+        c.startleTimer = 1.65;
+        c.waitTimer = 1.8;
+        if (!collided) {
+          collided = true;
+          hitPos = { x: c.x, z: c.z };
+        }
+      } else if (dx * fx + dz * fz > 0.2) {
+        // Preventive brisk sidestep away from approaching bonnet
+        const sidestepX = c.x + rx * sideSign * 0.22;
+        const sidestepZ = c.z + rz * sideSign * 0.22;
+        const safe = resolveCircleAABB(c.x, c.z, sidestepX, sidestepZ, 0.45, 0);
+        c.x = safe.x;
+        c.z = safe.z;
+        c.heading = Math.atan2(rx * sideSign, rz * sideSign);
+      }
+    }
+
+    return { collided, citizenPos: hitPos };
   }
 
   gatherCrowdAround(pos: Vec2, searchRadius: number, maxCount: number): void {
@@ -962,6 +1031,12 @@ export class NpcManager {
 
       // Skip AABB & stroll math for citizens far beyond fog visibility (keeps 140 citizens silky-fast on Chromebooks!)
       if (distPlayerSq > 165 * 165) {
+        continue;
+      }
+
+      if (c.startleTimer > 0) {
+        c.startleTimer = Math.max(0, c.startleTimer - dt);
+        c.heading = Math.atan2(px - c.x, pz - c.z);
         continue;
       }
 
@@ -1417,10 +1492,14 @@ export class NpcManager {
     // 1. Citizens
     for (let i = 0; i < this.citizens.length; i += 1) {
       const c = this.citizens[i];
+      const startled = c.startleTimer > 0;
       const cheering = c.cheerTimer > 0;
-      const bob = cheering
-        ? Math.abs(Math.sin(this.elapsedTime * 9.5 + i)) * 0.2
-        : Math.abs(Math.cos(c.walkPhase)) * 0.04;
+      const bob = startled
+        ? Math.sin(Math.min(1, c.startleTimer / 0.55) * Math.PI) * 0.42 +
+          Math.abs(Math.sin(this.elapsedTime * 14 + i)) * 0.1
+        : cheering
+          ? Math.abs(Math.sin(this.elapsedTime * 9.5 + i)) * 0.2
+          : Math.abs(Math.cos(c.walkPhase)) * 0.04;
       this.writeHumanoidPose(
         c.slotIndex,
         c.x,
@@ -1429,7 +1508,7 @@ export class NpcManager {
         c.walkPhase,
         bob,
         c.rallied,
-        cheering,
+        cheering || startled,
         c.hatScaleY,
         c.hatScaleR,
         1.0,

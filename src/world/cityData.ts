@@ -294,6 +294,55 @@ const VEHICLE_SPAWNS: readonly VehicleSpawnDef[] = [
     heading: Math.PI / 2,
     label: 'Votes for Women Press Van',
   },
+  // Curbsides parked Edwardian motorcars ready to borrow in every district!
+  {
+    id: 'veh_car_princes_parked',
+    kind: 'motorcar',
+    district: 'princes_parade',
+    position: { x: -164, z: -190 },
+    heading: Math.PI / 2,
+    label: 'Parked 1909 Roadster (Princes Parade)',
+  },
+  {
+    id: 'veh_car_market_parked',
+    kind: 'motorcar',
+    district: 'market_square',
+    position: { x: 148, z: -6 },
+    heading: 0,
+    label: 'Parked Edwardian Tourer (Market Square)',
+  },
+  {
+    id: 'veh_car_parliament_parked',
+    kind: 'motorcar',
+    district: 'parliament_square',
+    position: { x: 186, z: 132 },
+    heading: -Math.PI / 2,
+    label: 'Parked Westminster Motorcar (Parliament)',
+  },
+  {
+    id: 'veh_car_fleet_parked',
+    kind: 'motorcar',
+    district: 'fleet_press',
+    position: { x: 186, z: -188 },
+    heading: -Math.PI / 2,
+    label: 'Parked Press Motorcar (Fleet Press)',
+  },
+  {
+    id: 'veh_car_royal_mile_parked',
+    kind: 'motorcar',
+    district: 'royal_mile',
+    position: { x: -128, z: 188 },
+    heading: Math.PI / 2,
+    label: 'Parked Highland Tourer (Royal Mile)',
+  },
+  {
+    id: 'veh_car_central_parked',
+    kind: 'motorcar',
+    district: 'wspu_hq',
+    position: { x: -8, z: 42 },
+    heading: 0,
+    label: 'Parked Boulevard Motorcar (Meridian)',
+  },
 ];
 
 const PILLAR_BOXES: readonly { id: string; position: Vec2; district: DistrictId }[] = [
