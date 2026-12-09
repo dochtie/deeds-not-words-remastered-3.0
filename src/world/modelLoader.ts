@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { ensureOutlineNormals } from './outline';
+import { ensureOutlineNormals, updateInstancedOutlineGeometry } from './outline';
 
 /**
  * Cached Draco-enabled GLB loader for Remastered 3.0 sculpted 3D assets.
@@ -35,12 +35,15 @@ function prepareMesh(mesh: THREE.Mesh): void {
   const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
   for (const mat of mats) {
     if (mat instanceof THREE.MeshStandardMaterial) {
-      // Slightly soften dielectric sheen so hand-painted Edwardian textures pop under golden-hour sun
-      mat.roughness = Math.max(mat.roughness, 0.72);
-      mat.metalness = Math.min(mat.metalness, 0.25);
+      // Balance Hunyuan3D-2 painted textures so golden-hour lighting reads richly without dark shadows
+      mat.roughness = 0.8;
+      mat.metalness = 0.08;
       if (mat.map) {
         mat.map.colorSpace = THREE.SRGBColorSpace;
         mat.map.anisotropy = 4;
+        mat.emissiveMap = mat.map;
+        mat.emissive = new THREE.Color(0xfff4e0);
+        mat.emissiveIntensity = 0.24;
       }
       mat.needsUpdate = true;
     }
@@ -87,4 +90,39 @@ export function loadSculptedModel(name: string): Promise<LoadedAsset | null> {
 
   assetCache.set(name, promise);
   return promise;
+}
+
+/**
+ * Upgrades an existing InstancedMesh in-place to a sculpted Draco GLB once loaded,
+ * syncing its comic-ink outline hull and keeping per-instance tinting working cleanly.
+ */
+export function upgradeInstancedMeshWithModel(
+  inst: THREE.InstancedMesh,
+  modelName: string,
+  options?: {
+    preserveInstanceColor?: boolean;
+    onApplied?: (asset: LoadedAsset) => void;
+    isDisposed?: () => boolean;
+  },
+): void {
+  void loadSculptedModel(modelName).then((asset) => {
+    if (!asset || !asset.geometry || !asset.material) return;
+    if (options?.isDisposed?.()) return;
+
+    const baseMat = Array.isArray(asset.material) ? asset.material[0] : asset.material;
+    const mat = baseMat.clone();
+    if (mat instanceof THREE.MeshStandardMaterial) {
+      // Ensure white base color so instanceColor tinting multiplies cleanly without darkening
+      mat.color.setHex(0xffffff);
+      mat.needsUpdate = true;
+    }
+
+    inst.geometry = asset.geometry;
+    inst.material = mat;
+    if (options?.preserveInstanceColor && inst.instanceColor) {
+      inst.instanceColor.needsUpdate = true;
+    }
+    updateInstancedOutlineGeometry(inst, asset.geometry);
+    options?.onApplied?.(asset);
+  });
 }

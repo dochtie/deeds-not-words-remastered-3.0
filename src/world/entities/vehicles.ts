@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { attachGroupOutlines, attachInstancedOutline } from '../outline';
+import { loadSculptedModel, upgradeInstancedMeshWithModel } from '../modelLoader';
 import type {
   AlertStars,
   SfxName,
@@ -372,6 +373,8 @@ export class VehicleManager {
   private readonly motorcarBodyInst: THREE.InstancedMesh | null = null;
   private readonly tramBodyInst: THREE.InstancedMesh;
   private readonly ambientCabInst: THREE.InstancedMesh;
+  private readonly sculptedWheelKinds = new Set<VehicleKind>();
+  private ambientCabSculpted = false;
 
   // Reusable scratch objects (zero per-frame allocations)
   private readonly dummy = new THREE.Object3D();
@@ -791,6 +794,58 @@ export class VehicleManager {
     }
 
     this.syncAllVisuals();
+
+    // Remastered 3.0: Stream sculpted Draco GLB models for every vehicle class
+    upgradeInstancedMeshWithModel(this.tramBodyInst, 'edinburgh_tram', {
+      onApplied: () => {
+        this.sculptedWheelKinds.add('tram');
+        this.syncAllVisuals();
+      },
+    });
+    if (this.motorcarBodyInst) {
+      upgradeInstancedMeshWithModel(this.motorcarBodyInst, 'edwardian_motorcar', {
+        preserveInstanceColor: true,
+        onApplied: () => {
+          this.sculptedWheelKinds.add('motorcar');
+          this.syncAllVisuals();
+        },
+      });
+    }
+    upgradeInstancedMeshWithModel(this.ambientCabInst, 'edwardian_motorcar', {
+      preserveInstanceColor: true,
+      onApplied: () => {
+        this.ambientCabSculpted = true;
+        this.syncAllVisuals();
+      },
+    });
+    if (this.bikeBodyInst) {
+      upgradeInstancedMeshWithModel(this.bikeBodyInst, 'edwardian_bicycle', {
+        onApplied: () => {
+          this.sculptedWheelKinds.add('bicycle');
+          this.syncAllVisuals();
+        },
+      });
+    }
+    void loadSculptedModel('edwardian_press_van').then((asset) => {
+      if (!asset) return;
+      let upgradedAny = false;
+      for (let i = 0; i < this.vehicles.length; i += 1) {
+        const v = this.vehicles[i];
+        if (v.kind === 'delivery_van' && v.group) {
+          while (v.group.children.length > 0) {
+            v.group.remove(v.group.children[0]);
+          }
+          const clone = asset.scene.clone(true);
+          attachGroupOutlines(clone, 0.04);
+          v.group.add(clone);
+          upgradedAny = true;
+        }
+      }
+      if (upgradedAny) {
+        this.sculptedWheelKinds.add('delivery_van');
+        this.syncAllVisuals();
+      }
+    });
   }
 
   findNearestInteractable(pos: Vec2, maxDist = 5.5): VehicleSnapshot | null {
@@ -1209,16 +1264,22 @@ export class VehicleManager {
       dummy.updateMatrix();
       this.shadowInst.setMatrixAt(v.shadowIndex, dummy.matrix);
 
-      // 2. Update spinning wheels
+      // 2. Update spinning wheels (hidden when sculpted GLB already includes sculpted wheels)
       const mounts = v.wheelMounts;
+      const hideProceduralWheels = this.sculptedWheelKinds.has(v.kind);
       for (let w = 0; w < mounts.length; w += 1) {
         const m = mounts[w];
-        // Local +X is (cosH, -sinH), local +Z is (sinH, cosH)
-        const wx = v.x + cosH * m.localX + sinH * m.localZ;
-        const wz = v.z - sinH * m.localX + cosH * m.localZ;
-        dummy.position.set(wx, m.localY, wz);
-        dummy.rotation.set(v.wheelSpin, v.heading + (m.steerable ? v.steerAngle : 0), 0);
-        dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
+        if (hideProceduralWheels) {
+          dummy.position.set(v.x, -10, v.z);
+          dummy.scale.set(0, 0, 0);
+        } else {
+          // Local +X is (cosH, -sinH), local +Z is (sinH, cosH)
+          const wx = v.x + cosH * m.localX + sinH * m.localZ;
+          const wz = v.z - sinH * m.localX + cosH * m.localZ;
+          dummy.position.set(wx, m.localY, wz);
+          dummy.rotation.set(v.wheelSpin, v.heading + (m.steerable ? v.steerAngle : 0), 0);
+          dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
+        }
         dummy.updateMatrix();
         this.wheelInst.setMatrixAt(v.wheelStart + w, dummy.matrix);
       }
@@ -1272,11 +1333,16 @@ export class VehicleManager {
 
       for (let w = 0; w < CAR_WHEELS.length; w += 1) {
         const m = CAR_WHEELS[w];
-        const wx = cab.x + cosH * m.localX + sinH * m.localZ;
-        const wz = cab.z - sinH * m.localX + cosH * m.localZ;
-        dummy.position.set(wx, m.localY, wz);
-        dummy.rotation.set(cab.wheelSpin, cab.heading, 0);
-        dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
+        if (this.ambientCabSculpted) {
+          dummy.position.set(cab.x, -10, cab.z);
+          dummy.scale.set(0, 0, 0);
+        } else {
+          const wx = cab.x + cosH * m.localX + sinH * m.localZ;
+          const wz = cab.z - sinH * m.localX + cosH * m.localZ;
+          dummy.position.set(wx, m.localY, wz);
+          dummy.rotation.set(cab.wheelSpin, cab.heading, 0);
+          dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
+        }
         dummy.updateMatrix();
         this.wheelInst.setMatrixAt(cab.wheelStart + w, dummy.matrix);
       }

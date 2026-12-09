@@ -9,6 +9,8 @@ import {
 } from './cityData';
 import { MINISTRY_WINDOWS } from '../data/missions';
 import type { ProceduralTextureSet } from './textures';
+import { loadSculptedModel, upgradeInstancedMeshWithModel } from './modelLoader';
+import { attachGroupOutlines, attachInstancedOutline } from './outline';
 
 export type AtmosphereMode = 'golden_hour' | 'twilight';
 
@@ -589,7 +591,16 @@ export function buildEdwardianCity(
   // --- 2. Ground Base & Textured Edinburgh Flagstone Pavements ---
   const groundGeo = trackGeo(new THREE.PlaneGeometry(WORLD_HALF_SIZE * 2 + 120, WORLD_HALF_SIZE * 2 + 120));
   groundGeo.rotateX(-Math.PI / 2);
-  const groundMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.pavement, color: '#dfd4be' }));
+  const groundMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.pavement,
+      normalMap: textures.pavementNormal,
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      color: '#e8dec8',
+      roughness: 0.88,
+      metalness: 0.04,
+    }),
+  );
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
   groundMesh.position.y = 0;
   root.add(groundMesh);
@@ -618,7 +629,15 @@ export function buildEdwardianCity(
   }
   const grassGeo = trackGeo(mergeBufferGeometries(grassParts));
   grassParts.forEach((g) => g.dispose());
-  const grassMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.gardenGrass }));
+  const grassMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.gardenGrass,
+      normalMap: textures.gardenGrassNormal,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      roughness: 0.94,
+      metalness: 0.0,
+    }),
+  );
   root.add(new THREE.Mesh(grassGeo, grassMat));
 
   // --- 3. Cobblestone Boulevards & Alleys (Merged Single Draw Call!) ---
@@ -640,7 +659,15 @@ export function buildEdwardianCity(
   }
   const roadGeo = trackGeo(mergeBufferGeometries(roadParts));
   roadParts.forEach((g) => g.dispose());
-  const roadMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.cobblestone }));
+  const roadMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.cobblestone,
+      normalMap: textures.cobblestoneNormal,
+      normalScale: new THREE.Vector2(1.1, 1.1),
+      roughness: 0.72,
+      metalness: 0.08,
+    }),
+  );
   root.add(new THREE.Mesh(roadGeo, roadMat));
 
   // 3b. Raised Granite Curbs & Stone Crosswalks Along Major Boulevards (1 Merged Draw Call!)
@@ -725,7 +752,15 @@ export function buildEdwardianCity(
   tramRibbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(tramPositions, 3));
   tramRibbonGeo.setAttribute('normal', new THREE.Float32BufferAttribute(tramNormals, 3));
   tramRibbonGeo.setAttribute('uv', new THREE.Float32BufferAttribute(tramUvs, 2));
-  const tramRibbonMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.tramRail }));
+  const tramRibbonMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.tramRail,
+      normalMap: textures.tramRailNormal,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughness: 0.58,
+      metalness: 0.18,
+    }),
+  );
   root.add(new THREE.Mesh(tramRibbonGeo, tramRibbonMat));
 
   // --- 5. Instanced Buildings Grouped by Style + Pitched Slate Roofs + Contact Shadows ---
@@ -745,11 +780,52 @@ export function buildEdwardianCity(
   const unitShadow = trackGeo(new THREE.PlaneGeometry(1, 1));
   unitShadow.rotateX(-Math.PI / 2);
 
-  const sandstoneMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.sandstone }));
-  const redBrickMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.redBrick }));
-  const shopfrontMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.shopfront }));
-  const landmarkBaseMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.sandstone, color: '#f3e7cf' }));
-  const slateRoofMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.slateRoof }));
+  const sandstoneMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.sandstone,
+      normalMap: textures.sandstoneNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.88,
+      metalness: 0.04,
+    }),
+  );
+  const redBrickMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.redBrick,
+      normalMap: textures.redBrickNormal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughness: 0.86,
+      metalness: 0.04,
+    }),
+  );
+  const shopfrontMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.shopfront,
+      normalMap: textures.shopfrontNormal,
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      roughness: 0.68,
+      metalness: 0.08,
+    }),
+  );
+  const landmarkBaseMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.sandstone,
+      normalMap: textures.sandstoneNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      color: '#f3e7cf',
+      roughness: 0.84,
+      metalness: 0.05,
+    }),
+  );
+  const slateRoofMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.slateRoof,
+      normalMap: textures.slateRoofNormal,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughness: 0.72,
+      metalness: 0.1,
+    }),
+  );
   const shadowMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: '#1b1614',
@@ -929,22 +1005,43 @@ export function buildEdwardianCity(
   if (mon) {
     const cx = (mon.minX + mon.maxX) / 2;
     const cz = (mon.minZ + mon.maxZ) / 2;
-    // Stepped stone plinth + 4 Gothic corner buttress piers + vaulted tiers + dark spire
-    stoneTrimGeos.push(transformedBox(18, 2.4, 18, cx, 1.2, cz));
+    // Procedural fallback kept in its own group so sculpted scott_monument.glb swaps in cleanly
+    const monFallback = new THREE.Group();
+    const monStoneParts: THREE.BufferGeometry[] = [
+      transformedBox(18, 2.4, 18, cx, 1.2, cz),
+      transformedBox(8.2, 8.0, 8.2, cx, 24.2, cz),
+    ];
+    const monSlateParts: THREE.BufferGeometry[] = [
+      transformedBox(11.5, 8.5, 11.5, cx, 16.5, cz),
+      transformedCone(6.4, 13.5, 4, cx, 34.8, cz, Math.PI / 4),
+    ];
     for (const [ox, oz] of [
       [-6.2, -6.2],
       [6.2, -6.2],
       [-6.2, 6.2],
       [6.2, 6.2],
     ]) {
-      stoneTrimGeos.push(transformedBox(3.4, 14, 3.4, cx + ox, 9.4, cz + oz));
-      darkSlateGeos.push(transformedCone(2.4, 5.5, 4, cx + ox, 19.1, cz + oz, Math.PI / 4));
+      monStoneParts.push(transformedBox(3.4, 14, 3.4, cx + ox, 9.4, cz + oz));
+      monSlateParts.push(transformedCone(2.4, 5.5, 4, cx + ox, 19.1, cz + oz, Math.PI / 4));
     }
-    // Central vaulted Gothic shrine & stepped spire tiers
-    darkSlateGeos.push(transformedBox(11.5, 8.5, 11.5, cx, 16.5, cz));
-    stoneTrimGeos.push(transformedBox(8.2, 8.0, 8.2, cx, 24.2, cz));
-    darkSlateGeos.push(transformedCone(6.4, 13.5, 4, cx, 34.8, cz, Math.PI / 4));
-    goldAccentGeos.push(transformedCylinder(0.2, 0.45, 3.4, 6, cx, 42.6, cz));
+    const monStoneGeo = trackGeo(mergeBufferGeometries(monStoneParts));
+    monStoneParts.forEach((g) => g.dispose());
+    const monSlateGeo = trackGeo(mergeBufferGeometries(monSlateParts));
+    monSlateParts.forEach((g) => g.dispose());
+    monFallback.add(
+      new THREE.Mesh(monStoneGeo, trackMat(new THREE.MeshLambertMaterial({ color: '#eadcc3' }))),
+      new THREE.Mesh(monSlateGeo, trackMat(new THREE.MeshLambertMaterial({ map: textures.slateRoof, color: '#5c6a7d' }))),
+    );
+    root.add(monFallback);
+
+    void loadSculptedModel('scott_monument').then((asset) => {
+      if (!asset) return;
+      const clone = asset.scene.clone(true);
+      clone.position.set(cx, 0, cz);
+      attachGroupOutlines(clone, 0.08);
+      root.add(clone);
+      monFallback.visible = false;
+    });
   }
 
   // 6c. Market Clocktower + Soapbox Podium
@@ -1162,6 +1259,27 @@ export function buildEdwardianCity(
     lampHeads.instanceMatrix.needsUpdate = true;
     lampHalos.instanceMatrix.needsUpdate = true;
     root.add(lampPosts, lampHeads, lampHalos);
+
+    // Remastered 3.0: Stream sculpted Victorian cast-iron gaslamp GLB (1 instanced draw call!)
+    upgradeInstancedMeshWithModel(lampPosts, 'victorian_gaslamp', {
+      onApplied: () => {
+        const ld = new THREE.Object3D();
+        lampPositions.forEach((p, i) => {
+          ld.position.set(p.x, 0, p.z);
+          ld.rotation.set(0, 0, 0);
+          ld.scale.set(1, 1, 1);
+          ld.updateMatrix();
+          lampPosts.setMatrixAt(i, ld.matrix);
+
+          ld.position.set(p.x, 4.35, p.z);
+          ld.updateMatrix();
+          lampHalos.setMatrixAt(i, ld.matrix);
+        });
+        lampPosts.instanceMatrix.needsUpdate = true;
+        lampHalos.instanceMatrix.needsUpdate = true;
+        lampHeads.visible = false;
+      },
+    });
   }
 
   // 8b. Instanced Edwardian Park Trees (Princes Gardens, Parliament Square, Boulevards)
@@ -1250,6 +1368,8 @@ export function buildEdwardianCity(
   });
   benchInst.instanceMatrix.needsUpdate = true;
   root.add(benchInst);
+  attachInstancedOutline(benchInst, 0.028);
+  upgradeInstancedMeshWithModel(benchInst, 'edinburgh_bench');
 
   // 8d. Iconic Red Royal Mail Pillar Boxes at every layout.pillarBoxes coordinate (1 Draw Call!)
   if (layout.pillarBoxes.length > 0) {
@@ -1271,6 +1391,8 @@ export function buildEdwardianCity(
     });
     pbInst.instanceMatrix.needsUpdate = true;
     root.add(pbInst);
+    attachInstancedOutline(pbInst, 0.025);
+    upgradeInstancedMeshWithModel(pbInst, 'edwardian_pillarbox');
   }
 
   // 8e. Wrought-Iron Parliament Railings near layout.railingsPos & Parliament Palace frontage
@@ -1371,18 +1493,15 @@ export function buildEdwardianCity(
       propParts.push({ geo: g, color });
     };
 
-    const WOOD = 0x7a4e2d;
-    const CRATE = 0xa67647;
     const CREAM = 0xf5eedb;
     const CRIMSON = 0x9c2831;
     const GREEN = 0x1b7a43;
     const PURPLE = 0x6a1b9a;
-    const IRON = 0x262930;
     const STONE = 0xc9b592;
     const FLOWER_A = 0xd94b64;
     const FLOWER_B = 0xe8b931;
 
-    // 1. Market Square Edwardian Market Stalls (striped canopies + wooden tables + produce crates)
+    // 1. Market Square Edwardian Market Stalls (InstancedMesh -> sculpted market_stall.glb!)
     const stalls: { x: number; z: number; ry: number; accent: number }[] = [
       { x: 112, z: -48, ry: Math.PI / 2, accent: CRIMSON },
       { x: 112, z: -24, ry: Math.PI / 2, accent: GREEN },
@@ -1391,39 +1510,49 @@ export function buildEdwardianCity(
       { x: 132, z: -12, ry: 0, accent: GREEN },
       { x: 162, z: -12, ry: 0, accent: CRIMSON },
     ];
-    for (const s of stalls) {
-      const cosR = Math.cos(s.ry);
-      const sinR = Math.sin(s.ry);
-      const local = (lx: number, ly: number, lz: number, w: number, h: number, d: number, col: number) => {
-        pushPropBox(w, h, d, s.x + lx * cosR + lz * sinR, ly, s.z - lx * sinR + lz * cosR, col, s.ry);
-      };
-      // Counter table & corner posts
-      local(0, 0.55, 0, 4.2, 0.95, 1.5, WOOD);
-      local(-1.95, 1.55, -0.62, 0.14, 2.5, 0.14, WOOD);
-      local(1.95, 1.55, -0.62, 0.14, 2.5, 0.14, WOOD);
-      local(-1.95, 1.48, 0.62, 0.14, 2.35, 0.14, WOOD);
-      local(1.95, 1.48, 0.62, 0.14, 2.35, 0.14, WOOD);
-      // Striped canopy awning
-      local(-1.4, 2.78, 0, 1.4, 0.16, 2.1, s.accent);
-      local(0, 2.78, 0, 1.4, 0.16, 2.1, CREAM);
-      local(1.4, 2.78, 0, 1.4, 0.16, 2.1, s.accent);
-      // Goods & flower crates on counter
-      local(-1.1, 1.18, 0, 0.9, 0.35, 0.7, CRATE);
-      local(0.2, 1.18, 0, 0.85, 0.32, 0.7, FLOWER_A);
-      local(1.2, 1.18, 0, 0.85, 0.32, 0.7, FLOWER_B);
+    {
+      const stallFallbackGeo = trackGeo(transformedBox(3.6, 2.8, 2.0, 0, 1.4, 0));
+      const stallFallbackMat = trackMat(new THREE.MeshLambertMaterial({ color: '#9c2831' }));
+      const stallInst = new THREE.InstancedMesh(stallFallbackGeo, stallFallbackMat, stalls.length);
+      stalls.forEach((s, i) => {
+        dummy.position.set(s.x, 0, s.z);
+        dummy.rotation.set(0, s.ry, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        stallInst.setMatrixAt(i, dummy.matrix);
+      });
+      stallInst.instanceMatrix.needsUpdate = true;
+      root.add(stallInst);
+      attachInstancedOutline(stallInst, 0.035);
+      upgradeInstancedMeshWithModel(stallInst, 'market_stall');
     }
 
     // 2. Princes Gardens Octagonal Edwardian Bandstand Gazebo (near x=-147, z=-116)
     const bx = -147;
     const bz = -116;
-    pushPropCyl(4.4, 4.7, 0.75, 8, bx, 0.38, bz, STONE);
-    pushPropCyl(4.1, 4.1, 0.14, 8, bx, 0.82, bz, WOOD);
-    for (let i = 0; i < 8; i += 1) {
-      const a = (i / 8) * Math.PI * 2;
-      pushPropCyl(0.1, 0.12, 3.1, 6, bx + Math.cos(a) * 3.7, 2.35, bz + Math.sin(a) * 3.7, IRON);
+    {
+      const gazeboFallbackParts = [
+        transformedCylinder(4.4, 4.7, 0.75, 8, 0, 0.38, 0),
+        transformedCylinder(0.4, 4.9, 1.65, 8, 0, 4.65, 0),
+      ];
+      const gazeboFallbackGeo = trackGeo(mergeBufferGeometries(gazeboFallbackParts));
+      gazeboFallbackParts.forEach((g) => g.dispose());
+      const gazeboFallback = new THREE.Mesh(
+        gazeboFallbackGeo,
+        trackMat(new THREE.MeshLambertMaterial({ color: '#2e6f56' })),
+      );
+      gazeboFallback.position.set(bx, 0, bz);
+      root.add(gazeboFallback);
+
+      void loadSculptedModel('bandstand_gazebo').then((asset) => {
+        if (!asset) return;
+        const clone = asset.scene.clone(true);
+        clone.position.set(bx, 0, bz);
+        attachGroupOutlines(clone, 0.045);
+        root.add(clone);
+        gazeboFallback.visible = false;
+      });
     }
-    pushPropCyl(0.4, 4.9, 1.65, 8, bx, 4.65, bz, GREEN);
-    pushPropCyl(0.18, 0.25, 0.8, 6, bx, 5.75, bz, FLOWER_B);
 
     // 3. Ornamental Flowerbeds in Princes Gardens & Parliament Square
     const flowerbeds: { x: number; z: number }[] = [
@@ -1441,7 +1570,7 @@ export function buildEdwardianCity(
       pushPropBox(1.2, 0.22, 0.9, f.x + 0.8, 0.62, f.z, FLOWER_B);
     }
 
-    // 4. Edwardian Newspaper Kiosks & Votes for Women Leaflet Stands
+    // 4. Edwardian Newspaper Kiosks & Votes for Women Leaflet Stands (InstancedMesh -> newspaper_kiosk.glb!)
     const kiosks: { x: number; z: number; ry: number }[] = [
       { x: -186, z: -185, ry: 0 },
       { x: 185, z: -185, ry: Math.PI },
@@ -1449,12 +1578,22 @@ export function buildEdwardianCity(
       { x: -116, z: 185, ry: 0 },
       { x: 126, z: 185, ry: Math.PI },
     ];
-    for (const k of kiosks) {
-      kioskPositions.push({ x: k.x, z: k.z });
-      pushPropBox(2.2, 2.5, 1.8, k.x, 1.25, k.z, GREEN, k.ry);
-      pushPropBox(2.55, 0.35, 2.15, k.x, 2.65, k.z, CRIMSON, k.ry);
-      pushPropBox(1.7, 0.8, 1.92, k.x, 1.6, k.z, CREAM, k.ry);
-      pushPropBox(1.5, 0.24, 1.96, k.x, 2.15, k.z, PURPLE, k.ry);
+    {
+      const kioskFallbackGeo = trackGeo(transformedBox(2.2, 2.7, 2.0, 0, 1.35, 0));
+      const kioskFallbackMat = trackMat(new THREE.MeshLambertMaterial({ color: '#1b7a43' }));
+      const kioskInst = new THREE.InstancedMesh(kioskFallbackGeo, kioskFallbackMat, kiosks.length);
+      kiosks.forEach((k, i) => {
+        kioskPositions.push({ x: k.x, z: k.z });
+        dummy.position.set(k.x, 0, k.z);
+        dummy.rotation.set(0, k.ry, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        kioskInst.setMatrixAt(i, dummy.matrix);
+      });
+      kioskInst.instanceMatrix.needsUpdate = true;
+      root.add(kioskInst);
+      attachInstancedOutline(kioskInst, 0.032);
+      upgradeInstancedMeshWithModel(kioskInst, 'newspaper_kiosk');
     }
 
     // 5. Edwardian Rooftop Chimney Stacks & Terracotta Pots (merged at +0 draw calls!)

@@ -4,19 +4,10 @@ Headless Blender 4.0 GLB optimization pipeline for Deeds Not Words: 1909 (Remast
 
 Usage:
   blender --background --python scripts/optimize_glb.py -- \
-    --input raw_models/edinburgh_tram.glb \
+    --input /tmp/dnw3_raw_glbs/edinburgh_tram.glb \
     --output public/assets/models/edinburgh_tram.glb \
     --spec scripts/asset_specs.json \
     --name edinburgh_tram
-
-Steps performed:
-  1. Clear scene & import raw Hunyuan3D-2 GLB.
-  2. Join meshes, strip unused data, clean degenerate/loose geometry.
-  3. Center X/Z around origin and sit bounding-box bottom cleanly on Y = 0 (Z = 0 in Blender).
-  4. Uniformly normalize scale to match real-world dimensions from asset_specs.json.
-  5. Apply smooth-by-angle shading and Decimate (Collapse) down to target triangle budget while preserving UVs.
-  6. Downscale packed PBR/albedo images to target resolution (512px or 1024px) and compress as JPEG.
-  7. Export Draco-compressed GLB ready for Three.js GLTFLoader + DRACOLoader (< 150 KB target).
 """
 
 import argparse
@@ -24,7 +15,6 @@ import json
 import math
 import os
 import sys
-import tempfile
 
 import bpy
 from mathutils import Vector
@@ -40,8 +30,8 @@ def parse_args():
     parser.add_argument("--input", required=True, help="Path to raw input .glb")
     parser.add_argument("--output", required=True, help="Path to optimized output .glb")
     parser.add_argument("--spec", default="scripts/asset_specs.json", help="Path to asset_specs.json")
-    parser.add_argument("--name", default=None, help="Asset key in asset_specs.json (defaults to filename stem)")
-    parser.add_argument("--rotate-y", type=float, default=0.0, help="Extra yaw rotation in degrees around Up axis")
+    parser.add_argument("--name", default=None, help="Asset key in asset_specs.json")
+    parser.add_argument("--rotate-y", type=float, default=None, help="Override yaw rotation in degrees")
     return parser.parse_args(argv)
 
 
@@ -76,10 +66,8 @@ def count_tris(obj):
     return tri_count
 
 
-def downscale_images(max_size: int, jpeg_quality: int):
+def downscale_images(max_size: int):
     for img in bpy.data.images:
-        if img.source not in {"FILE", "GENERATED"} and not img.packed_file:
-            continue
         if img.size[0] == 0 or img.size[1] == 0:
             continue
         w, h = img.size[0], img.size[1]
@@ -88,21 +76,27 @@ def downscale_images(max_size: int, jpeg_quality: int):
         new_h = max(64, int(round(h * scale)))
         if new_w != w or new_h != h:
             img.scale(new_w, new_h)
-        # Re-encode as compact JPEG in a temp file and pack it into Blender
-        tmp_path = os.path.join(tempfile.gettempdir(), f"opt_{abs(hash(img.name))}.jpg")
-        scene = bpy.context.scene
-        scene.render.image_settings.file_format = "JPEG"
-        scene.render.image_settings.quality = jpeg_quality
-        scene.render.image_settings.color_mode = "RGB"
-        img.save_render(tmp_path) if img.packed_file is None and not os.path.exists(img.filepath) else None
-        try:
-            img.filepath_raw = tmp_path
-            img.file_format = "JPEG"
-            img.save()
-            img.reload()
             img.pack()
-        except Exception as exc:
-            print(f"[warn] Could not repack image {img.name} as JPEG: {exc}")
+
+
+def export_glb(filepath: str, jpeg_quality: int, use_draco: bool):
+    bpy.ops.export_scene.gltf(
+        filepath=filepath,
+        export_format="GLB",
+        use_selection=True,
+        export_apply=True,
+        export_yup=True,
+        export_texcoords=True,
+        export_normals=True,
+        export_materials="EXPORT",
+        export_image_format="JPEG",
+        export_jpeg_quality=jpeg_quality,
+        export_draco_mesh_compression_enable=use_draco,
+        export_draco_mesh_compression_level=6,
+        export_draco_position_quantization=11,
+        export_draco_normal_quantization=8,
+        export_draco_texcoord_quantization=10,
+    )
 
 
 def main():
@@ -114,13 +108,16 @@ def main():
         "maxExtent": 4.0,
         "targetTris": 2000,
         "textureSize": 512,
-        "jpegQuality": 80,
+        "jpegQuality": 78,
+        "rotateY": 0.0,
     }
     if os.path.exists(args.spec):
         with open(args.spec, "r", encoding="utf-8") as fh:
             all_specs = json.load(fh)
             if asset_name in all_specs:
                 spec.update(all_specs[asset_name])
+
+    rotate_y = float(args.rotate_y if args.rotate_y is not None else spec.get("rotateY", 0.0))
 
     clear_scene()
     bpy.ops.import_scene.gltf(filepath=args.input)
@@ -129,7 +126,6 @@ def main():
     if not mesh_objs:
         raise RuntimeError(f"No mesh objects found in {args.input}")
 
-    # Apply transforms and join into a single mesh for clean InstancedMesh compatibility
     bpy.ops.object.select_all(action="DESELECT")
     for o in mesh_objs:
         o.select_set(True)
@@ -141,27 +137,24 @@ def main():
     obj = bpy.context.view_layer.objects.active
     obj.name = asset_name
 
-    # Optional manual yaw adjustment (around Blender Z-up, which exports to glTF Y-up)
-    if abs(args.rotate_y) > 1e-3:
-        obj.rotation_euler[2] += math.radians(args.rotate_y)
+    # Apply target yaw rotation (around Blender Z-up -> glTF Y-up)
+    if abs(rotate_y) > 1e-3:
+        obj.rotation_mode = 'XYZ'
+        obj.rotation_euler[2] += math.radians(rotate_y)
         bpy.ops.object.transform_apply(location=False, rotation=True, scale=False)
 
-    # Clean duplicate vertices & loose geometry
+    # Remove loose vertices safely without corrupting UV loop arrays
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.mesh.remove_doubles(threshold=0.0005)
     bpy.ops.mesh.delete_loose()
     bpy.ops.object.mode_set(mode="OBJECT")
 
-    # Normalize origin: center X/Y, sit bottom at Z = 0 (Blender Z-up -> glTF Y-up)
+    # Normalize origin: center X/Y, sit bottom at Z = 0
     mins, maxs = get_world_bbox([obj])
     size = maxs - mins
-    cx = 0.5 * (mins.x + maxs.x)
-    cy = 0.5 * (mins.y + maxs.y)
-    min_z = mins.z
-    obj.location.x -= cx
-    obj.location.y -= cy
-    obj.location.z -= min_z
+    obj.location.x -= 0.5 * (mins.x + maxs.x)
+    obj.location.y -= 0.5 * (mins.y + maxs.y)
+    obj.location.z -= mins.z
     bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
 
     # Scale uniformly to match target height & max extent
@@ -189,40 +182,38 @@ def main():
         mod.use_collapse_triangulate = True
         bpy.ops.object.modifier_apply(modifier=mod.name)
 
+    # Apply a clean Triangulate modifier (never corrupts Blender 4.0 glTF loop counts)
+    tri_mod = obj.modifiers.new(name="Triangulate", type="TRIANGULATE")
+    bpy.ops.object.modifier_apply(modifier=tri_mod.name)
+
     after_tris = count_tris(obj)
-
-    # Smooth shading (clean normals for Three.js + inverted-hull ink outlines)
     bpy.ops.object.shade_smooth()
+    try:
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+    except Exception:
+        pass
+    obj.data.validate(verbose=False)
+    obj.data.update()
 
-    # Downscale embedded textures
-    downscale_images(int(spec["textureSize"]), int(spec["jpegQuality"]))
+    # Downscale embedded textures cleanly before export
+    downscale_images(int(spec["textureSize"]))
 
-    # Export Draco-compressed GLB
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-    bpy.ops.export_scene.gltf(
-        filepath=args.output,
-        export_format="GLB",
-        use_selection=True,
-        export_apply=True,
-        export_yup=True,
-        export_texcoords=True,
-        export_normals=True,
-        export_materials="EXPORT",
-        export_image_format="JPEG",
-        export_jpeg_quality=int(spec["jpegQuality"]),
-        export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=6,
-        export_draco_position_quantization=11,
-        export_draco_normal_quantization=8,
-        export_draco_texcoord_quantization=10,
-    )
+    jpeg_q = int(spec["jpegQuality"])
+
+    # Try Draco first; fallback cleanly to uncompressed glTF if Blender's Draco encoder errors out
+    used_draco = True
+    export_glb(args.output, jpeg_q, use_draco=True)
+    if not os.path.exists(args.output) or os.path.getsize(args.output) < 2048:
+        used_draco = False
+        export_glb(args.output, jpeg_q, use_draco=False)
 
     out_kb = os.path.getsize(args.output) / 1024.0
     final_size = maxs2 - mins2
     print(
         f"[OK] {asset_name}: {before_tris:,} -> {after_tris:,} tris | "
-        f"{final_size.x:.2f}m x {final_size.z:.2f}m x {final_size.y:.2f}m | "
-        f"{out_kb:.1f} KB -> {args.output}"
+        f"X={final_size.x:.2f}m Y(h)={final_size.z:.2f}m Z={final_size.y:.2f}m | "
+        f"{out_kb:.1f} KB (draco={used_draco}) -> {args.output}"
     )
 
 

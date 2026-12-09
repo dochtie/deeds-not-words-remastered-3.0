@@ -6,8 +6,16 @@
  * - Built game files (assets/*-hash.js|css): cache first (their names change every release).
  * - Art, icons & other files: served from cache, refreshed in the background.
  */
-const CACHE = 'dnw-1909-v2.2';
-const CORE = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+const CACHE = 'dnw-1909-v3.0';
+const CORE = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './draco/draco_decoder.wasm',
+  './draco/draco_wasm_wrapper.js',
+];
 const ART = [
   './assets/art/title_splash.webp',
   './assets/art/portrait_pankhurst.webp',

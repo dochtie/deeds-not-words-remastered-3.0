@@ -1,15 +1,23 @@
 import * as THREE from 'three';
 
 export interface ProceduralTextureSet {
-  cobblestone: THREE.CanvasTexture;
-  pavement: THREE.CanvasTexture;
+  cobblestone: THREE.Texture;
+  cobblestoneNormal: THREE.Texture;
+  pavement: THREE.Texture;
+  pavementNormal: THREE.Texture;
   chalkSlogan: THREE.CanvasTexture;
-  tramRail: THREE.CanvasTexture;
-  sandstone: THREE.CanvasTexture;
-  redBrick: THREE.CanvasTexture;
-  shopfront: THREE.CanvasTexture;
-  slateRoof: THREE.CanvasTexture;
-  gardenGrass: THREE.CanvasTexture;
+  tramRail: THREE.Texture;
+  tramRailNormal: THREE.Texture;
+  sandstone: THREE.Texture;
+  sandstoneNormal: THREE.Texture;
+  redBrick: THREE.Texture;
+  redBrickNormal: THREE.Texture;
+  shopfront: THREE.Texture;
+  shopfrontNormal: THREE.Texture;
+  slateRoof: THREE.Texture;
+  slateRoofNormal: THREE.Texture;
+  gardenGrass: THREE.Texture;
+  gardenGrassNormal: THREE.Texture;
   bunting: THREE.CanvasTexture;
   posterVotes: THREE.Texture;
   dispose(): void;
@@ -497,17 +505,63 @@ function createChalkSloganCanvas(): HTMLCanvasElement {
   return canvas;
 }
 
+function createNeutralNormalCanvas(): HTMLCanvasElement {
+  const [canvas, ctx] = makeCanvas(4, 4);
+  ctx.fillStyle = 'rgb(128, 128, 255)';
+  ctx.fillRect(0, 0, 4, 4);
+  return canvas;
+}
+
+function createLinearTexture(
+  canvas: HTMLCanvasElement,
+  repeatX = 1,
+  repeatY = 1,
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = 4;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createProceduralTextures(): ProceduralTextureSet {
   const cobblestone = finalizeTexture(createCobblestoneCanvas(), 1, 1, true);
+  cobblestone.anisotropy = 4;
+  const cobblestoneNormal = createLinearTexture(createNeutralNormalCanvas(), 1, 1);
+
   const pavement = finalizeTexture(createFlagstonePavementCanvas(), 72, 72, true);
-  pavement.anisotropy = 1;
+  pavement.anisotropy = 2;
+  const pavementNormal = createLinearTexture(createNeutralNormalCanvas(), 72, 72);
+
   const chalkSlogan = finalizeTexture(createChalkSloganCanvas(), 1, 1, false);
+
   const tramRail = finalizeTexture(createTramRailCanvas(), 1, 1, true);
+  tramRail.anisotropy = 4;
+  const tramRailNormal = createLinearTexture(createNeutralNormalCanvas(), 1, 1);
+
   const sandstone = finalizeTexture(createSandstoneCanvas(), 2, 2, true);
+  sandstone.anisotropy = 4;
+  const sandstoneNormal = createLinearTexture(createNeutralNormalCanvas(), 2, 2);
+
   const redBrick = finalizeTexture(createRedBrickCanvas(), 2, 2, true);
+  redBrick.anisotropy = 4;
+  const redBrickNormal = createLinearTexture(createNeutralNormalCanvas(), 2, 2);
+
   const shopfront = finalizeTexture(createShopfrontCanvas(), 2, 1, true);
+  shopfront.anisotropy = 4;
+  const shopfrontNormal = createLinearTexture(createNeutralNormalCanvas(), 2, 1);
+
   const slateRoof = finalizeTexture(createSlateRoofCanvas(), 2, 2, true);
+  slateRoof.anisotropy = 4;
+  const slateRoofNormal = createLinearTexture(createNeutralNormalCanvas(), 2, 2);
+
   const gardenGrass = finalizeTexture(createGardenGrassCanvas(), 6, 6, true);
+  gardenGrass.anisotropy = 4;
+  const gardenGrassNormal = createLinearTexture(createNeutralNormalCanvas(), 6, 6);
+
   const bunting = finalizeTexture(createBuntingCanvas(), 4, 1, true);
 
   // Immediate procedural fallback canvas that upgrades cleanly when ./assets/art/poster_votes.png loads
@@ -515,6 +569,37 @@ export function createProceduralTextures(): ProceduralTextureSet {
   const posterVotes = finalizeTexture(posterCanvas, 1, 1, false);
 
   let disposed = false;
+  const upgradeTextureFromUrl = (tex: THREE.Texture, url: string) => {
+    if (typeof Image === 'undefined') return;
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      if (disposed) return;
+      tex.image = img;
+      tex.needsUpdate = true;
+    };
+    img.onerror = () => {
+      // Keep procedural fallback silently
+    };
+    img.src = url;
+  };
+
+  // Stream Remastered 3.0 seamless 512px PBR Albedo + Tangent-Space Normal maps
+  const pbrPairs: readonly [string, THREE.Texture, THREE.Texture][] = [
+    ['cobblestone', cobblestone, cobblestoneNormal],
+    ['tram_rail', tramRail, tramRailNormal],
+    ['pavement', pavement, pavementNormal],
+    ['sandstone', sandstone, sandstoneNormal],
+    ['red_brick', redBrick, redBrickNormal],
+    ['shopfront', shopfront, shopfrontNormal],
+    ['slate_roof', slateRoof, slateRoofNormal],
+    ['garden_grass', gardenGrass, gardenGrassNormal],
+  ];
+  for (const [name, albedoTex, normalTex] of pbrPairs) {
+    upgradeTextureFromUrl(albedoTex, `./assets/textures/${name}_albedo.jpg`);
+    upgradeTextureFromUrl(normalTex, `./assets/textures/${name}_normal.jpg`);
+  }
+
   if (typeof Image !== 'undefined') {
     const img = new Image();
     img.decoding = 'async';
@@ -535,27 +620,43 @@ export function createProceduralTextures(): ProceduralTextureSet {
 
   return {
     cobblestone,
+    cobblestoneNormal,
     pavement,
+    pavementNormal,
     chalkSlogan,
     tramRail,
+    tramRailNormal,
     sandstone,
+    sandstoneNormal,
     redBrick,
+    redBrickNormal,
     shopfront,
+    shopfrontNormal,
     slateRoof,
+    slateRoofNormal,
     gardenGrass,
+    gardenGrassNormal,
     bunting,
     posterVotes,
     dispose() {
       disposed = true;
       cobblestone.dispose();
+      cobblestoneNormal.dispose();
       pavement.dispose();
+      pavementNormal.dispose();
       chalkSlogan.dispose();
       tramRail.dispose();
+      tramRailNormal.dispose();
       sandstone.dispose();
+      sandstoneNormal.dispose();
       redBrick.dispose();
+      redBrickNormal.dispose();
       shopfront.dispose();
+      shopfrontNormal.dispose();
       slateRoof.dispose();
+      slateRoofNormal.dispose();
       gardenGrass.dispose();
+      gardenGrassNormal.dispose();
       bunting.dispose();
       posterVotes.dispose();
     },

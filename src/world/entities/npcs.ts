@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createFaceTexture } from '../faceTexture';
 import { attachInstancedOutline } from '../outline';
+import { upgradeInstancedMeshWithModel } from '../modelLoader';
 import type { AlertStars, DistrictId, MinimapNpcBlip, Vec2 } from '../../types/game';
 import {
   type AABB2D,
@@ -303,6 +304,7 @@ export class NpcManager {
   private elapsedTime = 0;
   private whistleCooldown = 0;
   private blackMariaVisible = false;
+  private blackMariaSculpted = false;
 
   // Instanced visual layers: 9 draw calls at 0★-3★, 11 draw calls at 4★-5★ (< 12 total!)
   private readonly shadowInst: THREE.InstancedMesh;
@@ -459,6 +461,14 @@ export class NpcManager {
     attachInstancedOutline(this.headInst, 0.022);
     attachInstancedOutline(this.hatInst, 0.022);
     attachInstancedOutline(this.blackMariaBodyInst, 0.05);
+
+    // Remastered 3.0: Stream sculpted 1909 Edinburgh Black Maria patrol van GLB
+    upgradeInstancedMeshWithModel(this.blackMariaBodyInst, 'black_maria', {
+      onApplied: () => {
+        this.blackMariaSculpted = true;
+        this.blackMariaTrimInst.visible = false;
+      },
+    });
 
     // --- 1. Populate 140 Edwardian Citizens across 12 lively street pockets (0 extra draw calls!) ---
     const citizenZones: readonly {
@@ -1457,7 +1467,7 @@ export class NpcManager {
   private setBlackMariaVisibility(visible: boolean): void {
     this.blackMariaVisible = visible;
     this.blackMariaBodyInst.visible = visible;
-    this.blackMariaTrimInst.visible = visible;
+    this.blackMariaTrimInst.visible = visible && !this.blackMariaSculpted;
   }
 
   private applyHumanoidColors(
@@ -1709,7 +1719,7 @@ export class NpcManager {
       dummy.rotation.order = 'YXZ';
       for (let i = 0; i < this.blackMarias.length; i += 1) {
         const bm = this.blackMarias[i];
-        dummy.position.set(bm.x, 1.15, bm.z);
+        dummy.position.set(bm.x, this.blackMariaSculpted ? 0 : 1.15, bm.z);
         dummy.rotation.set(0, bm.heading, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();

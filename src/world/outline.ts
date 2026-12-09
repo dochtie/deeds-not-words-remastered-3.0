@@ -106,6 +106,20 @@ export function attachInstancedOutline(
   return outline;
 }
 
+/** Updates any registered instanced outline hull when its source InstancedMesh swaps geometry. */
+export function updateInstancedOutlineGeometry(
+  source: THREE.InstancedMesh,
+  newGeometry: THREE.BufferGeometry,
+): void {
+  ensureOutlineNormals(newGeometry);
+  for (let i = 0; i < registeredOutlines.length; i += 1) {
+    const o = registeredOutlines[i];
+    if ((o as THREE.InstancedMesh).isInstancedMesh && o.userData.outlineSource === source) {
+      (o as THREE.InstancedMesh).geometry = newGeometry;
+    }
+  }
+}
+
 /** Adds outline hull children to every mesh in a group (player avatar, delivery vans). */
 export function attachGroupOutlines(
   group: THREE.Object3D,
