@@ -37,6 +37,7 @@ import { GameStore } from './state/store';
 import { MissionDirector } from './core/missionDirector';
 
 import { createProceduralTextures } from './world/textures';
+import { PaintedTextures } from './world/paintedTextures';
 import { buildEdwardianCity } from './world/cityBuilder';
 import { createWorldMarkers } from './world/markers';
 import { ParticleSystem } from './world/particles';
@@ -239,7 +240,8 @@ function bootstrap(): void {
   // 3. Build 3D World (M2) & Entities (M3)
   // Note: city.root already contains golden-hour HemisphereLight + DirectionalLight
   const textures = createProceduralTextures();
-  const city = buildEdwardianCity(CITY_LAYOUT, textures);
+  const painted = new PaintedTextures();
+  const city = buildEdwardianCity(CITY_LAYOUT, textures, painted);
   const markers = createWorldMarkers(CITY_LAYOUT);
   const particles = new ParticleSystem(textures.chalkSlogan);
 

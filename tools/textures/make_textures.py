@@ -572,9 +572,12 @@ def stage_export(cfg, items, work: Path, args) -> None:
         img = img.resize(size, Image.LANCZOS)
         dst = out / f"{t['name']}.webp"
         img.save(dst, "WEBP", quality=88, method=6)
+        avg = np.asarray(img, dtype=np.float32).reshape(-1, 3).mean(axis=0)
         manifest[t["name"]] = {"file": dst.name, "mode": t["mode"], "tile_m": tile_m,
                                "px": list(size), "kb": round(dst.stat().st_size / 1024, 1),
-                               "candidate": n}
+                               "candidate": n,
+                               # shown until the picture has loaded
+                               "avg": "#" + "".join(f"{int(round(c)):02x}" for c in avg)}
         print(f"{t['name']}: #{n} -> {dst.name} {size[0]}x{size[1]} {manifest[t['name']]['kb']} KB")
     mpath.write_text(json.dumps(dict(sorted(manifest.items())), indent=2) + "\n")
 

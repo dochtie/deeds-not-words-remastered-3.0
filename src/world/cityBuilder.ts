@@ -9,6 +9,15 @@ import {
 } from './cityData';
 import { MINISTRY_WINDOWS } from '../data/missions';
 import type { ProceduralTextureSet } from './textures';
+import { PaintedTextures } from './paintedTextures';
+import {
+  FACADE_CYCLE,
+  FACADE_NONE,
+  createFacadeMaterial,
+  createWorldPlanarMaterial,
+  setGroundUVs,
+  type FacadeStyle,
+} from './facadeMaterial';
 
 export type AtmosphereMode = 'golden_hour' | 'twilight';
 
@@ -168,11 +177,13 @@ const SKY_PALETTES: Record<AtmosphereMode, SkyPalette> = {
 };
 
 const SKY_RADIUS = 300;
+const WHITE = new THREE.Color('#ffffff');
 /** Direction the low evening sun is seen in (also drives the warm key light). */
 const SUN_DIR = new THREE.Vector3(-0.72, 0.2, -0.5).normalize();
 
 function paintSkyDomeColors(geo: THREE.BufferGeometry, mode: AtmosphereMode): void {
   const pos = geo.getAttribute('position');
+  const painted = geo.userData.painted === true;
   let attr = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
   const colors = attr ? (attr.array as Float32Array) : new Float32Array(pos.count * 3);
   const pal = SKY_PALETTES[mode];
@@ -190,7 +201,10 @@ function paintSkyDomeColors(geo: THREE.BufferGeometry, mode: AtmosphereMode): vo
     const x = pos.getX(i) / SKY_RADIUS;
     const y = pos.getY(i) / SKY_RADIUS;
     const z = pos.getZ(i) / SKY_RADIUS;
-    if (y < 0) {
+    if (painted && mode === 'golden_hour') {
+      // The painted sky carries the colours; vertex colours only add the sun's glow
+      tmp.setRGB(1, 1, 1);
+    } else if (y < 0) {
       tmp.copy(fog);
     } else if (y < 0.1) {
       tmp.copy(horizon).lerp(lower, y / 0.1);
@@ -217,11 +231,25 @@ function paintSkyDomeColors(geo: THREE.BufferGeometry, mode: AtmosphereMode): vo
   }
 }
 
-function createSkyDome(): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.Material } {
-  const geo = new THREE.SphereGeometry(SKY_RADIUS, 36, 18);
+/** Elevation (radians) the top of the painted sky panorama reaches; above it its top row continues. */
+const SKY_PAINT_TOP = THREE.MathUtils.degToRad(62);
+
+function createSkyDome(skyMap?: THREE.Texture): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.Material } {
+  const geo = new THREE.SphereGeometry(SKY_RADIUS, 48, 24);
+  if (skyMap) {
+    // Panorama twice round the horizon, from the horizon up to SKY_PAINT_TOP
+    geo.userData.painted = true;
+    const pos = geo.getAttribute('position');
+    const uv = geo.getAttribute('uv');
+    for (let i = 0; i < uv.count; i += 1) {
+      const elev = Math.asin(THREE.MathUtils.clamp(pos.getY(i) / SKY_RADIUS, -1, 1));
+      uv.setXY(i, uv.getX(i) * 2, THREE.MathUtils.clamp(elev / SKY_PAINT_TOP, 0, 1));
+    }
+  }
   paintSkyDomeColors(geo, 'golden_hour');
 
   const mat = new THREE.MeshBasicMaterial({
+    map: skyMap ?? null,
     vertexColors: true,
     side: THREE.BackSide,
     depthWrite: false,
@@ -262,10 +290,12 @@ function createWallBaseShadeTexture(): THREE.CanvasTexture | null {
   c.height = 64;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
+  // alphaMap reads the green channel, so the fade is drawn in opaque greys
+  // (white with falling alpha kept green at 255: a solid dark band)
   const g = ctx.createLinearGradient(0, 64, 0, 0);
-  g.addColorStop(0, 'rgba(255,255,255,0.62)');
-  g.addColorStop(0.35, 'rgba(255,255,255,0.22)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
+  g.addColorStop(0, 'rgb(115,115,115)');
+  g.addColorStop(0.35, 'rgb(40,40,40)');
+  g.addColorStop(1, 'rgb(0,0,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 4, 64);
   const tex = new THREE.CanvasTexture(c);
@@ -488,6 +518,7 @@ function isNearKeyZone(layout: CityLayout, x: number, z: number, minDist = 7.5):
 export function buildEdwardianCity(
   layout: CityLayout,
   textures: ProceduralTextureSet,
+  painted: PaintedTextures = new PaintedTextures(),
 ): BuiltCity {
   const root = new THREE.Group();
   root.name = 'edwardian_city_root';
@@ -510,7 +541,7 @@ export function buildEdwardianCity(
   };
 
   // --- 1. Golden-Hour Sky Dome & Warm Lighting (Zero Realtime Shadow Maps) ---
-  const sky = createSkyDome();
+  const sky = createSkyDome(painted.get('sky'));
   trackGeo(sky.geo);
   trackMat(sky.mat);
   root.add(sky.mesh);
@@ -589,7 +620,8 @@ export function buildEdwardianCity(
   // --- 2. Ground Base & Textured Edinburgh Flagstone Pavements ---
   const groundGeo = trackGeo(new THREE.PlaneGeometry(WORLD_HALF_SIZE * 2 + 120, WORLD_HALF_SIZE * 2 + 120));
   groundGeo.rotateX(-Math.PI / 2);
-  const groundMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.pavement, color: '#dfd4be' }));
+  setGroundUVs(groundGeo, 'flagstones');
+  const groundMat = trackMat(new THREE.MeshLambertMaterial({ map: painted.get('flagstones'), color: '#eee6d8' }));
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
   groundMesh.position.y = 0;
   root.add(groundMesh);
@@ -608,17 +640,14 @@ export function buildEdwardianCity(
   ];
   for (const r of grassRects) {
     const p = new THREE.PlaneGeometry(r.w, r.d);
-    const uv = p.getAttribute('uv');
-    for (let i = 0; i < uv.count; i += 1) {
-      uv.setXY(i, uv.getX(i) * (r.w / 24), uv.getY(i) * (r.d / 24));
-    }
     p.rotateX(-Math.PI / 2);
     p.translate(r.x, 0.04, r.z);
     grassParts.push(p);
   }
   const grassGeo = trackGeo(mergeBufferGeometries(grassParts));
   grassParts.forEach((g) => g.dispose());
-  const grassMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.gardenGrass }));
+  setGroundUVs(grassGeo, 'grass');
+  const grassMat = trackMat(new THREE.MeshLambertMaterial({ map: painted.get('grass') }));
   root.add(new THREE.Mesh(grassGeo, grassMat));
 
   // --- 3. Cobblestone Boulevards & Alleys (Merged Single Draw Call!) ---
@@ -630,17 +659,14 @@ export function buildEdwardianCity(
     const w = isX ? length : seg.width;
     const d = isX ? seg.width : length;
     const plane = new THREE.PlaneGeometry(w, d);
-    const uv = plane.getAttribute('uv');
-    for (let i = 0; i < uv.count; i += 1) {
-      uv.setXY(i, uv.getX(i) * (w / 10), uv.getY(i) * (d / 10));
-    }
     plane.rotateX(-Math.PI / 2);
     plane.translate(isX ? mid : seg.center, seg.isAlley ? 0.07 : 0.09, isX ? seg.center : mid);
     roadParts.push(plane);
   }
   const roadGeo = trackGeo(mergeBufferGeometries(roadParts));
   roadParts.forEach((g) => g.dispose());
-  const roadMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.cobblestone }));
+  setGroundUVs(roadGeo, 'cobbles');
+  const roadMat = trackMat(new THREE.MeshLambertMaterial({ map: painted.get('cobbles') }));
   root.add(new THREE.Mesh(roadGeo, roadMat));
 
   // 3b. Raised Granite Curbs & Stone Crosswalks Along Major Boulevards (1 Merged Draw Call!)
@@ -745,11 +771,37 @@ export function buildEdwardianCity(
   const unitShadow = trackGeo(new THREE.PlaneGeometry(1, 1));
   unitShadow.rotateX(-Math.PI / 2);
 
-  const sandstoneMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.sandstone }));
-  const redBrickMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.redBrick }));
-  const shopfrontMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.shopfront }));
-  const landmarkBaseMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.sandstone, color: '#f3e7cf' }));
-  const slateRoofMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.slateRoof }));
+  // Painted fronts: ground-floor bays under storeys of window bays (facadeMaterial.ts)
+  const facadeMat = (style: FacadeStyle) => trackMat(createFacadeMaterial(painted, style));
+  const sandstoneMat = facadeMat({
+    facades: ['sandstone_upper', 'sandstone_upper_b'],
+    bands: ['sandstone_ground'],
+    plain: 'ashlar_plain',
+    storeyH: 3.6,
+    bandH: 4.2,
+  });
+  const redBrickMat = facadeMat({
+    facades: ['brick_upper'],
+    bands: ['brick_ground'],
+    plain: 'brick_plain',
+    storeyH: 3.5,
+    bandH: 4.0,
+  });
+  const shopfrontMat = facadeMat({
+    facades: ['sandstone_upper_b', 'sandstone_upper'],
+    bands: ['shopfront_green', 'shopfront_maroon', 'shopfront_navy'],
+    plain: 'ashlar_plain',
+    storeyH: 3.6,
+    bandH: 4.4,
+  });
+  const landmarkBaseMat = facadeMat({
+    facades: ['landmark_ashlar'],
+    bands: [],
+    plain: 'ashlar_plain',
+    storeyH: 4.6,
+    bandH: 0,
+  });
+  const slateRoofMat = trackMat(createWorldPlanarMaterial(painted, 'slate_roof'));
   const shadowMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: '#1b1614',
@@ -768,9 +820,15 @@ export function buildEdwardianCity(
     mat: THREE.Material,
     tints: readonly string[],
     heightScaleFn?: (b: AABB2D) => number,
+    facadeFn: (b: AABB2D, i: number) => [number, number] = () => [0, 0],
   ): void {
     if (list.length === 0) return;
-    const inst = new THREE.InstancedMesh(unitBox, mat, list.length);
+    // Own copy of the box: it carries this group's per-building facade choice
+    const geo = trackGeo(unitBox.clone());
+    const choice = new Float32Array(list.length * 2);
+    list.forEach((b, i) => choice.set(facadeFn(b, i), i * 2));
+    geo.setAttribute('aFacade', new THREE.InstancedBufferAttribute(choice, 2));
+    const inst = new THREE.InstancedMesh(geo, mat, list.length);
     list.forEach((b, i) => {
       const w = b.maxX - b.minX;
       const d = b.maxZ - b.minZ;
@@ -781,8 +839,9 @@ export function buildEdwardianCity(
       dummy.updateMatrix();
       inst.setMatrixAt(i, dummy.matrix);
       tint.set(tints[i % tints.length]);
-      districtTint.set(DISTRICT_STONE_TINT[b.district] ?? '#ffffff');
-      tint.multiply(districtTint);
+      // Painted walls carry their own colour: districts only nudge it
+      districtTint.set(DISTRICT_STONE_TINT[b.district] ?? '#ffffff').lerp(WHITE, 0.55);
+      tint.lerp(WHITE, 0.6).multiply(districtTint);
       inst.setColorAt(i, tint);
     });
     inst.instanceMatrix.needsUpdate = true;
@@ -790,9 +849,16 @@ export function buildEdwardianCity(
     root.add(inst);
   }
 
-  addBuildingInstances(byStyle.sandstone, sandstoneMat, ['#fff8ec', '#f2e6cf', '#e9d8bc']);
+  // Honey sandstone with its door band, or pale sandstone with windows to the ground
+  addBuildingInstances(byStyle.sandstone, sandstoneMat, ['#fff8ec', '#f2e6cf', '#e9d8bc'], undefined, (_b, i) =>
+    i % 3 === 1 ? [1, FACADE_NONE] : [0, 0],
+  );
   addBuildingInstances(byStyle.red_brick, redBrickMat, ['#ffffff', '#f2d9d4', '#e8cfc8']);
-  addBuildingInstances(byStyle.shopfront, shopfrontMat, ['#fffaf0', '#f4ebd9', '#ebe3d5']);
+  // A row of different shops under either sandstone
+  addBuildingInstances(byStyle.shopfront, shopfrontMat, ['#fffaf0', '#f4ebd9', '#ebe3d5'], undefined, (_b, i) => [
+    i % 2,
+    FACADE_CYCLE,
+  ]);
   // For landmarks, use lower sculpted base footprints so bespoke spires/arches crown them cleanly
   const landmarkBases = byStyle.landmark.filter(
     (b) => b.landmarkId !== 'assembly_arch' && b.landmarkId !== 'princes_monument',
@@ -806,6 +872,7 @@ export function buildEdwardianCity(
       if (b.landmarkId === 'market_clocktower') return 26;
       return b.height;
     },
+    () => [0, FACADE_NONE],
   );
 
   // Pitched slate roofs over non-landmark buildings
@@ -857,7 +924,7 @@ export function buildEdwardianCity(
   layout.buildings.forEach((b, i) => {
     const w = b.maxX - b.minX + 0.08;
     const d = b.maxZ - b.minZ + 0.08;
-    const bandH = 2.6;
+    const bandH = 1.8;
     dummy.position.set((b.minX + b.maxX) / 2, bandH / 2 + 0.01, (b.minZ + b.maxZ) / 2);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(w, bandH, d);
@@ -1055,6 +1122,10 @@ export function buildEdwardianCity(
     root.add(blueLamp);
   }
 
+  // The painted ashlar averages a strong yellow; this per-channel (linear) tint
+  // brings its average back to the warm pale stone (#e5d4b1) the trim was before.
+  const STONE_TRIM_TINT = new THREE.Color(0.88, 1.07, 2.2);
+
   // Flush merged landmark meshes (8 draw calls total for all 8 landmarks!)
   const addMerged = (list: THREE.BufferGeometry[], mat: THREE.Material) => {
     if (list.length === 0) return;
@@ -1063,8 +1134,8 @@ export function buildEdwardianCity(
     root.add(new THREE.Mesh(geo, mat));
   };
 
-  addMerged(stoneTrimGeos, trackMat(new THREE.MeshLambertMaterial({ color: '#e5d4b1' })));
-  addMerged(darkSlateGeos, trackMat(new THREE.MeshLambertMaterial({ map: textures.slateRoof, color: '#5c6a7d' })));
+  addMerged(stoneTrimGeos, trackMat(createWorldPlanarMaterial(painted, 'ashlar_plain', STONE_TRIM_TINT)));
+  addMerged(darkSlateGeos, trackMat(createWorldPlanarMaterial(painted, 'slate_roof', '#9aa3b8')));
   addMerged(goldAccentGeos, trackMat(new THREE.MeshLambertMaterial({ color: '#f0b429' })));
   addMerged(purpleAccentGeos, trackMat(new THREE.MeshLambertMaterial({ color: '#6a1b9a' })));
   addMerged(greenAccentGeos, trackMat(new THREE.MeshLambertMaterial({ color: '#1b7a43' })));
