@@ -1,0 +1,122 @@
+{
+  "edinburgh_tram": {
+    "category": "vehicle",
+    "targetHeight": 4.45,
+    "maxExtent": 9.2,
+    "targetTris": 3200,
+    "textureSize": 1024,
+    "jpegQuality": 82,
+    "maxKb": 220,
+    "notes": "1909 Edinburgh double-decker open-top cable tram (instanced across 3 live trams)"
+  },
+  "edwardian_motorcar": {
+    "category": "vehicle",
+    "targetHeight": 1.85,
+    "maxExtent": 3.9,
+    "targetTris": 2400,
+    "textureSize": 512,
+    "jpegQuality": 80,
+    "maxKb": 150,
+    "notes": "1909 Edwardian open-top tourer motorcar"
+  },
+  "edwardian_press_van": {
+    "category": "vehicle",
+    "targetHeight": 2.55,
+    "maxExtent": 4.4,
+    "targetTris": 2400,
+    "textureSize": 512,
+    "jpegQuality": 80,
+    "maxKb": 150,
+    "notes": "1909 Daily Press enclosed wooden delivery van"
+  },
+  "edwardian_bicycle": {
+    "category": "vehicle",
+    "targetHeight": 1.25,
+    "maxExtent": 1.85,
+    "targetTris": 1800,
+    "textureSize": 512,
+    "jpegQuality": 80,
+    "maxKb": 120,
+    "notes": "1909 Edwardian safety bicycle with wicker leaflet basket"
+  },
+  "black_maria": {
+    "category": "vehicle",
+    "targetHeight": 2.75,
+    "maxExtent": 4.6,
+    "targetTris": 2400,
+    "textureSize": 512,
+    "jpegQuality": 80,
+    "maxKb": 150,
+    "notes": "1909 Edinburgh City Police Black Maria patrol van"
+  },
+  "victorian_gaslamp": {
+    "category": "prop",
+    "targetHeight": 4.8,
+    "maxExtent": 4.8,
+    "targetTris": 1200,
+    "textureSize": 512,
+    "jpegQuality": 78,
+    "maxKb": 110,
+    "notes": "Cast-iron Edwardian street gaslamp (instanced along boulevards)"
+  },
+  "edwardian_pillarbox": {
+    "category": "prop",
+    "targetHeight": 1.9,
+    "maxExtent": 1.9,
+    "targetTris": 900,
+    "textureSize": 512,
+    "jpegQuality": 78,
+    "maxKb": 95,
+    "notes": "ER VII crimson Royal Mail pillar box"
+  },
+  "edinburgh_bench": {
+    "category": "prop",
+    "targetHeight": 1.05,
+    "maxExtent": 2.4,
+    "targetTris": 1200,
+    "textureSize": 512,
+    "jpegQuality": 78,
+    "maxKb": 110,
+    "notes": "Victorian cast-iron Scottish thistle park bench"
+  },
+  "newspaper_kiosk": {
+    "category": "prop",
+    "targetHeight": 3.3,
+    "maxExtent": 3.3,
+    "targetTris": 2000,
+    "textureSize": 512,
+    "jpegQuality": 80,
+    "maxKb": 140,
+    "notes": "Edwardian octagonal newspaper & leaflet kiosk"
+  },
+  "bandstand_gazebo": {
+    "category": "landmark",
+    "targetHeight": 7.2,
+    "maxExtent": 9.4,
+    "targetTris": 3500,
+    "textureSize": 1024,
+    "jpegQuality": 80,
+    "maxKb": 220,
+    "notes": "Princes Gardens octagonal cast-iron bandstand pavilion"
+  },
+  "scott_monument": {
+    "category": "landmark",
+    "targetHeight": 34.0,
+    "maxExtent": 34.0,
+    "targetTris": 4000,
+    "textureSize": 1024,
+    "jpegQuality": 82,
+    "maxKb": 240,
+    "notes": "Princes Gothic Monument inspired by Edinburgh Scott Monument"
+  },
+  "market_stall": {
+    "category": "prop",
+    "targetHeight": 3.2,
+    "maxExtent": 4.2,
+    "targetTris": 2200,
+    "textureSize": 512,
+    "jpegQuality": 80,
+    "maxKb": 145,
+    "notes": "Edwardian Market Square crimson-and-cream striped produce stall"
+  }
+}
