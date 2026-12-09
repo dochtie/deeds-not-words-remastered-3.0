@@ -101,14 +101,28 @@ def flux(prompt: str, n: int, mode: str, seed: int) -> list[Image.Image]:
     global _FLUX
     import torch
     if _FLUX is None:
-        from diffusers import FluxPipeline
-        _FLUX = FluxPipeline.from_pretrained("black-forest-labs/FLUX.1-schnell", torch_dtype=torch.bfloat16)
-        free, _ = torch.cuda.mem_get_info()
-        if free > 60e9:
-            _FLUX.to("cuda")
-        else:
+        from diffusers import FluxPipeline, FluxTransformer2DModel
+        repo = "black-forest-labs/FLUX.1-schnell"
+        total = torch.cuda.get_device_properties(0).total_memory
+        if total < 30e9:
+            # L4 and other ~24 GB cards: the 24 GB transformer doesn't fit, so
+            # load it in 8-bit (about 12 GB; the pictures look the same)
+            from diffusers import BitsAndBytesConfig
+            print(f"GPU has {total / 1e9:.0f} GB: loading FLUX in 8-bit", flush=True)
+            transformer = FluxTransformer2DModel.from_pretrained(
+                repo, subfolder="transformer", torch_dtype=torch.bfloat16,
+                quantization_config=BitsAndBytesConfig(load_in_8bit=True))
+            _FLUX = FluxPipeline.from_pretrained(repo, transformer=transformer, torch_dtype=torch.bfloat16)
             _FLUX.enable_model_cpu_offload()
+        else:
+            _FLUX = FluxPipeline.from_pretrained(repo, torch_dtype=torch.bfloat16)
+            if torch.cuda.mem_get_info()[0] > 60e9:
+                _FLUX.to("cuda")
+            else:
+                _FLUX.enable_model_cpu_offload()
+        _FLUX.vae.enable_slicing()
         _FLUX.set_progress_bar_config(disable=True)
+        print("FLUX loaded", flush=True)
     w, h = (1536, 864) if mode == "sky" else (1024, 1024)
     gens = [torch.Generator("cpu").manual_seed(seed + i) for i in range(n)]
     return _FLUX(prompt, guidance_scale=0.0, num_inference_steps=4, max_sequence_length=256,
@@ -138,7 +152,7 @@ def stage_generate(cfg, items, work: Path, args) -> None:
             imgs = [gemini_image(prompt, refs, args.gemini_model) for _ in range(args.candidates)]
         for i, img in enumerate(imgs):
             img.save(out / f"cand_{i}.png")
-        print(f"{t['name']}: {len(imgs)} candidates")
+        print(f"{t['name']}: {len(imgs)} candidates", flush=True)
 
 
 # ---------------------------------------------------------------- seamless

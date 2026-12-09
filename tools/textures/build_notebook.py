@@ -28,7 +28,7 @@ cells = [md(r"""
 
 Makes the remaster's painted textures: cobbles, pavements, grass, building fronts, roofs, interiors and the sky. It makes 4 options for each, turns each option into a seamless tile, and shows them tiled 3 × 3 so you can pick.
 
-**Runtime → Change runtime type → A100 GPU** (L4 also works, more slowly). Then **Runtime → Run all**.
+**Runtime → Change runtime type → A100 GPU** (an L4 also works: FLUX then loads in a compact 8-bit form). Then **Runtime → Run all**.
 
 Everything is saved in **My Drive → DeedsNotWords-3D → textures**. It uses the same Hugging Face token as the 3D notebooks (`HF_TOKEN` secret, or paste it when asked).
 
@@ -86,8 +86,19 @@ except urllib.error.HTTPError as e:
                        "https://huggingface.co/black-forest-labs/FLUX.1-schnell while signed in, "
                        "accept its licence (instant), then run again.")
 
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "diffusers>=0.32", "accelerate",
-                "sentencepiece", "protobuf"], check=True)
+def run(cmd):
+    # Run a command and show its output here as it happens
+    print("$", cmd)
+    p = subprocess.Popen(cmd, shell=True, text=True, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    for line in p.stdout:
+        print(line, end="")
+    if p.wait():
+        if p.returncode in (137, -9):
+            raise RuntimeError("Colab ran out of memory (RAM). Choose Runtime > Change runtime type > A100 GPU, then Run all.")
+        raise RuntimeError(f"This step failed (exit {p.returncode}). The lines above say why; send them to Claude.")
+
+run(f"{sys.executable} -m pip install -q 'diffusers>=0.32' accelerate sentencepiece protobuf bitsandbytes")
 
 from google.colab import drive
 drive.mount("/content/drive")
@@ -113,10 +124,7 @@ sel = f'--only "{ONLY}"' if ONLY.strip() else (f"--group {GROUP}" if GROUP != "a
 cmd = (f'cd {TOOLS} && python make_textures.py generate seamless preview --work "{WORK}" '
        f'--list "{HOME}/textures.json" --engine flux --candidates {CANDIDATES} {sel}'
        + (" --force" if REMAKE else ""))
-print("$", cmd)
-r = subprocess.run(cmd, shell=True, text=True)
-if r.returncode:
-    raise RuntimeError("Making textures failed; the lines above say why.")
+run(cmd)
 for p in sorted((WORK / "preview").glob("*.png")):
     print(p.stem)
     display(Show(filename=str(p)))
@@ -127,10 +135,8 @@ picks_file = WORK / "picks.json"
 saved = json.loads(picks_file.read_text()) if picks_file.exists() else {}
 saved.update({k: int(v) for k, v in (PICKS or {}).items()})
 picks_file.write_text(json.dumps(saved, indent=2))
-r = subprocess.run(f'cd {TOOLS} && python make_textures.py preview export --work "{WORK}" '
-                   f'--list "{HOME}/textures.json" --out "{OUT}" {sel}', shell=True, text=True)
-if r.returncode:
-    raise RuntimeError("Export failed; the lines above say why.")
+run(f'cd {TOOLS} && python make_textures.py preview export --work "{WORK}" '
+    f'--list "{HOME}/textures.json" --out "{OUT}" {sel}')
 print("\nDone. Tell Claude the textures are ready: they're in My Drive > DeedsNotWords-3D > textures > export.")
 """),
 md(r"""
