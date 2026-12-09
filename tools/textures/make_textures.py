@@ -2,9 +2,10 @@
 """Painted texture set for the remaster: generate, make seamless, preview, export.
 
 Stages (run any of them; each skips work already done unless --force):
-  generate  Imagen 4 through the Gemini API (or Gemini's image model with a
-            style reference) makes N candidates per texture:
-            WORK/raw/<name>/cand_<n>.png
+  generate  N candidates per texture: WORK/raw/<name>/cand_<n>.png, made with
+            --engine flux   FLUX.1-schnell on a local GPU (Apache 2.0, free; Colab)
+            --engine imagen Imagen 4 through the Gemini API (paid)
+            --engine gemini Gemini's image model, optionally with style references
   seamless  each candidate is made to tile (min-cost seams, see make_seamless)
             and evened out: WORK/tiled/<name>/cand_<n>.png
   preview   WORK/preview/<group>.png sheets showing every candidate tiled 3 x 3
@@ -93,6 +94,27 @@ def gemini_image(prompt: str, refs: list[Path], model: str) -> Image.Image:
     raise RuntimeError(f"no image returned: {json.dumps(out)[:300]}")
 
 
+_FLUX = None
+
+
+def flux(prompt: str, n: int, mode: str, seed: int) -> list[Image.Image]:
+    global _FLUX
+    import torch
+    if _FLUX is None:
+        from diffusers import FluxPipeline
+        _FLUX = FluxPipeline.from_pretrained("black-forest-labs/FLUX.1-schnell", torch_dtype=torch.bfloat16)
+        free, _ = torch.cuda.mem_get_info()
+        if free > 60e9:
+            _FLUX.to("cuda")
+        else:
+            _FLUX.enable_model_cpu_offload()
+        _FLUX.set_progress_bar_config(disable=True)
+    w, h = (1536, 864) if mode == "sky" else (1024, 1024)
+    gens = [torch.Generator("cpu").manual_seed(seed + i) for i in range(n)]
+    return _FLUX(prompt, guidance_scale=0.0, num_inference_steps=4, max_sequence_length=256,
+                 width=w, height=h, num_images_per_prompt=n, generator=gens).images
+
+
 def full_prompt(cfg: dict, t: dict) -> str:
     return f"{t['prompt']}. {cfg['style'][t['mode']]}"
 
@@ -107,7 +129,9 @@ def stage_generate(cfg, items, work: Path, args) -> None:
         for old in out.glob("cand_*.png"):
             old.unlink()
         prompt = full_prompt(cfg, t)
-        if args.engine == "imagen":
+        if args.engine == "flux":
+            imgs = flux(prompt, args.candidates, t["mode"], args.seed)
+        elif args.engine == "imagen":
             imgs = imagen(prompt, args.candidates, ASPECT[t["mode"]], args.imagen_model)
         else:
             refs = [Path(p) for p in args.style_ref.split(",") if p.strip()] if args.style_ref else []
@@ -320,7 +344,8 @@ def main() -> None:
     ap.add_argument("--only", default="")
     ap.add_argument("--group", default="", help="only this group: ground, facade, roof, material, interior, sky")
     ap.add_argument("--candidates", type=int, default=4)
-    ap.add_argument("--engine", default="imagen", choices=["imagen", "gemini"])
+    ap.add_argument("--engine", default="flux", choices=["flux", "imagen", "gemini"])
+    ap.add_argument("--seed", type=int, default=1909)
     ap.add_argument("--imagen-model", default="imagen-4.0-generate-001")
     ap.add_argument("--gemini-model", default="gemini-2.5-flash-image")
     ap.add_argument("--style-ref", default="", help="comma-separated reference textures for --engine gemini")
