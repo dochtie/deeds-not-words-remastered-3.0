@@ -1,0 +1,408 @@
+{
+  "ashlar_plain": {
+    "file": "ashlar_plain.webp",
+    "mode": "tile",
+    "tile_m": [
+      3.0,
+      3.13
+    ],
+    "px": [
+      512,
+      532
+    ],
+    "kb": 27.8,
+    "candidate": 1
+  },
+  "awning_wspu": {
+    "file": "awning_wspu.webp",
+    "mode": "stripes",
+    "tile_m": [
+      1.2,
+      1.2
+    ],
+    "px": [
+      256,
+      256
+    ],
+    "kb": 3.6,
+    "candidate": 0
+  },
+  "brick_ground": {
+    "file": "brick_ground.webp",
+    "mode": "band",
+    "tile_m": [
+      3.4,
+      3.1
+    ],
+    "px": [
+      512,
+      468
+    ],
+    "kb": 44.2,
+    "candidate": 1
+  },
+  "brick_plain": {
+    "file": "brick_plain.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.0,
+      2.0
+    ],
+    "px": [
+      512,
+      512
+    ],
+    "kb": 51.2,
+    "candidate": 0
+  },
+  "brick_upper": {
+    "file": "brick_upper.webp",
+    "mode": "facade",
+    "tile_m": [
+      3.4,
+      3.5
+    ],
+    "px": [
+      512,
+      528
+    ],
+    "kb": 51.7,
+    "candidate": 3
+  },
+  "carpet_red": {
+    "file": "carpet_red.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.0,
+      2.25
+    ],
+    "px": [
+      512,
+      576
+    ],
+    "kb": 22.8,
+    "candidate": 0
+  },
+  "cellar_brick": {
+    "file": "cellar_brick.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.0,
+      2.06
+    ],
+    "px": [
+      512,
+      528
+    ],
+    "kb": 48.1,
+    "candidate": 2
+  },
+  "cobbles": {
+    "file": "cobbles.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.4,
+      2.43
+    ],
+    "px": [
+      512,
+      520
+    ],
+    "kb": 62.5,
+    "candidate": 1
+  },
+  "copper_roof": {
+    "file": "copper_roof.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.0,
+      1.96
+    ],
+    "px": [
+      512,
+      500
+    ],
+    "kb": 30.7,
+    "candidate": 1
+  },
+  "encaustic_tiles": {
+    "file": "encaustic_tiles.webp",
+    "mode": "tile",
+    "tile_m": [
+      1.2,
+      1.2
+    ],
+    "px": [
+      512,
+      512
+    ],
+    "kb": 69.7,
+    "candidate": 0
+  },
+  "flagstones": {
+    "file": "flagstones.webp",
+    "mode": "tile",
+    "tile_m": [
+      3.0,
+      3.07
+    ],
+    "px": [
+      512,
+      524
+    ],
+    "kb": 16.9,
+    "candidate": 2
+  },
+  "floorboards": {
+    "file": "floorboards.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.0,
+      1.94
+    ],
+    "px": [
+      512,
+      496
+    ],
+    "kb": 27.6,
+    "candidate": 1
+  },
+  "grass": {
+    "file": "grass.webp",
+    "mode": "tile",
+    "tile_m": [
+      4.0,
+      4.0
+    ],
+    "px": [
+      512,
+      512
+    ],
+    "kb": 73.5,
+    "candidate": 0
+  },
+  "gravel_path": {
+    "file": "gravel_path.webp",
+    "mode": "tile",
+    "tile_m": [
+      3.0,
+      3.0
+    ],
+    "px": [
+      512,
+      512
+    ],
+    "kb": 155.0,
+    "candidate": 0
+  },
+  "landmark_ashlar": {
+    "file": "landmark_ashlar.webp",
+    "mode": "facade",
+    "tile_m": [
+      4.0,
+      3.97
+    ],
+    "px": [
+      512,
+      508
+    ],
+    "kb": 21.8,
+    "candidate": 0
+  },
+  "parquet_floor": {
+    "file": "parquet_floor.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.0,
+      2.03
+    ],
+    "px": [
+      512,
+      520
+    ],
+    "kb": 35.0,
+    "candidate": 0
+  },
+  "red_tile_roof": {
+    "file": "red_tile_roof.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.0,
+      2.07
+    ],
+    "px": [
+      512,
+      532
+    ],
+    "kb": 46.7,
+    "candidate": 1
+  },
+  "sandstone_ground": {
+    "file": "sandstone_ground.webp",
+    "mode": "band",
+    "tile_m": [
+      3.6,
+      3.23
+    ],
+    "px": [
+      512,
+      460
+    ],
+    "kb": 23.1,
+    "candidate": 1
+  },
+  "sandstone_upper": {
+    "file": "sandstone_upper.webp",
+    "mode": "facade",
+    "tile_m": [
+      3.6,
+      4.67
+    ],
+    "px": [
+      512,
+      664
+    ],
+    "kb": 20.6,
+    "candidate": 3
+  },
+  "sandstone_upper_b": {
+    "file": "sandstone_upper_b.webp",
+    "mode": "facade",
+    "tile_m": [
+      3.6,
+      3.48
+    ],
+    "px": [
+      512,
+      496
+    ],
+    "kb": 16.4,
+    "candidate": 2
+  },
+  "shopfront_green": {
+    "file": "shopfront_green.webp",
+    "mode": "band",
+    "tile_m": [
+      4.0,
+      3.48
+    ],
+    "px": [
+      512,
+      444
+    ],
+    "kb": 26.4,
+    "candidate": 1
+  },
+  "shopfront_maroon": {
+    "file": "shopfront_maroon.webp",
+    "mode": "band",
+    "tile_m": [
+      4.0,
+      3.28
+    ],
+    "px": [
+      512,
+      420
+    ],
+    "kb": 27.4,
+    "candidate": 2
+  },
+  "shopfront_navy": {
+    "file": "shopfront_navy.webp",
+    "mode": "band",
+    "tile_m": [
+      4.0,
+      3.19
+    ],
+    "px": [
+      512,
+      408
+    ],
+    "kb": 27.8,
+    "candidate": 1
+  },
+  "sky": {
+    "file": "sky.webp",
+    "mode": "sky",
+    "tile_m": [
+      0,
+      0
+    ],
+    "px": [
+      2048,
+      1024
+    ],
+    "kb": 32.9,
+    "candidate": 1
+  },
+  "slate_roof": {
+    "file": "slate_roof.webp",
+    "mode": "tile",
+    "tile_m": [
+      2.0,
+      1.93
+    ],
+    "px": [
+      512,
+      496
+    ],
+    "kb": 35.7,
+    "candidate": 0
+  },
+  "wallpaper_green": {
+    "file": "wallpaper_green.webp",
+    "mode": "tile",
+    "tile_m": [
+      1.0,
+      1.0
+    ],
+    "px": [
+      512,
+      512
+    ],
+    "kb": 69.9,
+    "candidate": 0
+  },
+  "wallpaper_rose": {
+    "file": "wallpaper_rose.webp",
+    "mode": "tile",
+    "tile_m": [
+      1.0,
+      1.02
+    ],
+    "px": [
+      512,
+      520
+    ],
+    "kb": 16.5,
+    "candidate": 0
+  },
+  "wood_panelling": {
+    "file": "wood_panelling.webp",
+    "mode": "tile",
+    "tile_m": [
+      1.6,
+      1.66
+    ],
+    "px": [
+      512,
+      532
+    ],
+    "kb": 67.9,
+    "candidate": 1
+  },
+  "wood_planks": {
+    "file": "wood_planks.webp",
+    "mode": "tile",
+    "tile_m": [
+      1.5,
+      1.41
+    ],
+    "px": [
+      512,
+      480
+    ],
+    "kb": 18.4,
+    "candidate": 2
+  }
+}

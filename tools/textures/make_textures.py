@@ -6,7 +6,8 @@ Stages (run any of them; each skips work already done unless --force):
             --engine flux   FLUX.1-schnell on a local GPU (Apache 2.0, free; Colab)
             --engine imagen Imagen 4 through the Gemini API (paid)
             --engine gemini Gemini's image model, optionally with style references
-  seamless  each candidate is made to tile (min-cost seams, see make_seamless)
+  seamless  each candidate is made to tile (overlap joins along min-cost paths,
+            per-candidate rectify/crop fixes from textures.json; see make_seamless)
             and evened out: WORK/tiled/<name>/cand_<n>.png
   preview   WORK/preview/<group>.png sheets showing every candidate tiled 3 x 3
             (3 x 1 for bands and the sky), so the seams and repetition show
@@ -41,6 +42,8 @@ from PIL import Image, ImageDraw, ImageFilter
 HERE = Path(__file__).resolve().parent
 API = "https://generativelanguage.googleapis.com/v1beta/models"
 ASPECT = {"tile": "1:1", "facade": "1:1", "band": "1:1", "sky": "16:9"}
+# Bump when the seamless processing changes, so old results are redone
+PROCESS_VERSION = "3"
 
 
 # ---------------------------------------------------------------- generation
@@ -148,6 +151,10 @@ def stage_generate(cfg, items, work: Path, args) -> None:
         out.mkdir(parents=True, exist_ok=True)
         for old in out.glob("cand_*.png"):
             old.unlink()
+        if t["mode"] == "stripes":
+            paint_stripes(t["colours"], t["px"]).save(out / "cand_0.png")
+            print(f"{t['name']}: painted in code")
+            continue
         prompt = full_prompt(cfg, t)
         if args.engine == "flux":
             imgs = flux(prompt, args.candidates, t["mode"], args.seed)
@@ -205,35 +212,241 @@ def _wrap_x(a: np.ndarray, feather: int) -> np.ndarray:
     return a * mask[..., None] + b * (1 - mask[..., None])
 
 
-def _even_out(a: np.ndarray, radius_frac: float = 0.25) -> np.ndarray:
+def _overlap_wrap_x(a: np.ndarray, frac: float = 0.12, feather: int = 2) -> np.ndarray:
+    """Make the image wrap left-right without moving anything: the last `frac`
+    of the width is laid over the first, joined along the cheapest |L - R|
+    path, and dropped. A window or door in the middle stays exactly once;
+    only the plain wall at the two edges is joined. Width shrinks by frac."""
+    h, w, _ = a.shape
+    b = max(8, int(w * frac))
+    left, right = a[:, :b], a[:, w - b:]
+    cut = _min_cut(np.abs(left - right).sum(axis=2))
+    xs = np.arange(b)[None, :]
+    m = (xs >= cut[:, None]).astype(np.float32)  # 1 = keep left (original start)
+    if feather > 0:
+        img = Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(feather))
+        m = np.asarray(img, dtype=np.float32) / 255.0
+    out = a[:, :w - b].copy()
+    out[:, :b] = left * m[..., None] + right * (1 - m[..., None])
+    return out
+
+
+def _wall_rows(a: np.ndarray, mode: str) -> tuple[int, int]:
+    """Rows [top, bottom) that are wall. Looks only at the outer 15% columns
+    (plain wall beside the window or door) and trims rows at the bottom (and,
+    for a facade, the top) that are not wall: pavement, road, plinths, sky."""
+    h, w, _ = a.shape
+    edge = np.concatenate([a[:, : w * 15 // 100], a[:, w - w * 15 // 100:]], axis=1)
+    mid = edge[h // 4: 3 * h // 4].reshape(-1, 3)
+    wall = np.median(mid, axis=0)
+    spread = np.median(np.abs(mid - wall).sum(axis=1)) * 3 + 30
+    if mode == "band":
+        # Keep plinths; drop grey pavement and road (low colour saturation)
+        sat = edge.max(axis=2) - edge.min(axis=2)
+        wall_sat = np.median(sat[h // 4: 3 * h // 4])
+        is_wall = (sat > 0.45 * wall_sat).mean(axis=1) > 0.5
+    else:
+        is_wall = (np.abs(edge - wall).sum(axis=2) < spread).mean(axis=1) > 0.5
+    run = max(3, h // 100)
+    bottom = h
+    while bottom > h // 2 and not is_wall[bottom - run:bottom].all():
+        bottom -= 1
+    top = 0
+    if mode == "facade":
+        while top < h // 4 and not is_wall[top:top + run].all():
+            top += 1
+    return top, bottom
+
+
+def _even_out(a: np.ndarray, radius_frac: float = 0.08, keep: float = 0.1) -> np.ndarray:
     """Remove broad light and dark patches (painted lighting, vignettes) so the
-    texture doesn't show a repeating blotch. Blurs a 3 x 3 tiling so the
+    texture doesn't show a repeating blotch. Each colour channel is evened
+    separately, because a painted vignette warms the colour as well as
+    darkening it. The blur is wide next to bricks, planks and leaves but
+    narrow next to the image, so a vignette is caught almost whole; `keep`
+    leaves a trace of the painted variation. Blurs a 3 x 3 tiling so the
     correction itself wraps."""
     h, w, _ = a.shape
+    out = np.empty_like(a)
+    for c in range(3):
+        ch = a[..., c]
+        big = Image.fromarray(np.clip(np.tile(ch, (3, 3)), 0, 255).astype(np.uint8))
+        blur = np.asarray(big.filter(ImageFilter.GaussianBlur(radius_frac * max(h, w))), dtype=np.float32)
+        blur = blur[h:2 * h, w:2 * w]
+        gain = ch.mean() / np.maximum(blur, 1.0)
+        out[..., c] = ch * (1 + (1 - keep) * (gain - 1))
+    return out
+
+
+def _even_wall_x(a: np.ndarray, sigma_frac: float = 0.05) -> np.ndarray:
+    """Even out painted light across a facade or band (FLUX often lights one
+    side of a bay more than the other, which shows as stripes once bays
+    repeat). Wall pixels are picked by hue, not brightness, so the shaded
+    wall counts too while windows, doors and shopfronts don't; each column
+    is then scaled so its wall matches the average."""
+    from scipy.ndimage import gaussian_filter1d
+    h, w, _ = a.shape
+    chroma = a / np.maximum(a.sum(axis=2, keepdims=True), 1.0)
+    edge = np.concatenate([chroma[:, : w * 15 // 100], chroma[:, w - w * 15 // 100:]], axis=1)
+    wall = np.median(edge.reshape(-1, 3), axis=0)
+    dist = np.abs(chroma - wall).sum(axis=2)
     lum = a.mean(axis=2)
-    big = np.tile(lum, (3, 3))
-    img = Image.fromarray(np.clip(big, 0, 255).astype(np.uint8))
-    blur = np.asarray(img.filter(ImageFilter.GaussianBlur(radius_frac * max(h, w))), dtype=np.float32)
-    blur = blur[h:2 * h, w:2 * w]
-    gain = lum.mean() / np.maximum(blur, 1.0)
-    gain = 1 + 0.8 * (gain - 1)  # keep a little of the painted variation
-    return a * gain[..., None]
+    mask = (dist < np.percentile(dist, 50)) & (lum > 40) & (lum < 245)
+    out = np.empty_like(a)
+    for c in range(3):
+        # per channel (shade warms the colour too), median per column so
+        # mortar lines don't count, then smoothed across the bay
+        col = np.nanmedian(np.where(mask, a[..., c], np.nan), axis=0)
+        ok = ~np.isnan(col)
+        col = np.interp(np.arange(w), np.flatnonzero(ok), col[ok])
+        col = gaussian_filter1d(col, sigma_frac * w, mode="nearest")
+        gain = np.clip(np.median(col) / np.maximum(col, 1.0), 0.7, 1.4)
+        out[..., c] = a[..., c] * gain[None, :]
+    return out
 
 
-def make_seamless(img: Image.Image, mode: str) -> Image.Image:
+def _wall_overlap(a: np.ndarray, lo: float = 0.12, hi: float = 0.3) -> float:
+    """How much of each side is plain wall (by hue, as in _even_wall_x), as a
+    fraction of the width, so the join can use as much wall as there is (a
+    wider overlap leaves out more of the painted edge lighting) without
+    reaching the window or door."""
+    h, w, _ = a.shape
+    chroma = a / np.maximum(a.sum(axis=2, keepdims=True), 1.0)
+    edge = np.concatenate([chroma[:, : w * 10 // 100], chroma[:, w - w * 10 // 100:]], axis=1)
+    wall = np.median(edge.reshape(-1, 3), axis=0)
+    dist = np.abs(chroma - wall).sum(axis=2)
+    walliness = (dist < np.percentile(dist[:, list(range(w // 10)) + list(range(w - w // 10, w))], 90)).mean(axis=0)
+    plain = walliness > 0.85 * np.median(walliness[: w // 10])
+    left = np.argmin(plain) if not plain.all() else w // 2
+    right = np.argmin(plain[::-1]) if not plain.all() else w // 2
+    b = min(left, right) - w * 0.02
+    return float(np.clip(b / w, lo, hi))
+
+
+def _period(a: np.ndarray, lo: int = 24) -> int | None:
+    """Repeat length of a regular pattern along x (parquet, wallpaper, tiles),
+    from the averaged autocorrelation of the rows; None if it doesn't repeat."""
+    lum = a.mean(axis=2)
+    lum = lum - lum.mean(axis=1, keepdims=True)
+    w = lum.shape[1]
+    f = np.fft.rfft(lum, n=2 * w, axis=1)
+    ac = np.fft.irfft(f * np.conj(f), axis=1)[:, :w].mean(axis=0)
+    ac = ac / (ac[0] + 1e-6) * w / (w - np.arange(w))  # unbias: fewer pairs at long lags
+    best = None
+    for lag in range(lo, int(w * 0.6)):
+        if ac[lag] > 0.15 and ac[lag] >= ac[lag - 1] and ac[lag] >= ac[lag + 1]:
+            if best is None or ac[lag] > ac[best] + 0.08:
+                best = lag
+            if ac[lag] > 0.6:
+                break
+    return best
+
+
+def _tile_overlap(w: int, period: int | None, lo: float = 0.08, hi: float = 0.3) -> float:
+    """Overlap fraction for _overlap_wrap_x: if the pattern repeats, keep a
+    whole number of repeats so the join lands where the pattern lines up."""
+    if period:
+        n = int(w * (1 - lo)) // period
+        while n > 0:
+            b = w - n * period
+            if lo * w <= b <= hi * w:
+                return b / w
+            n -= 1
+    return 0.12
+
+
+def paint_stripes(colours: list[str], px: int = 512, seed: int = 1909) -> Image.Image:
+    """Exact-colour vertical stripes (e.g. WSPU purple, white and green) with a
+    soft woven, hand-painted look. Seamless by construction."""
+    rng = np.random.default_rng(seed)
+    cols = np.array([[int(c[i:i + 2], 16) for i in (1, 3, 5)] for c in colours], dtype=np.float32)
+    n = len(cols)
+    x = np.arange(px)
+    band = (x * n // px) % n
+    a = np.repeat(cols[band][None, :, :], px, axis=0)
+    # soft edges between stripes, wrapping
+    k = np.ones(9) / 9
+    for c in range(3):
+        row = np.convolve(np.r_[a[0, -4:, c], a[0, :, c], a[0, :4, c]], k, mode="valid")
+        a[:, :, c] = row[None, :]
+    # weave and brush texture, made periodic by summing whole-period sines
+    yy, xx = np.mgrid[0:px, 0:px] / px * 2 * np.pi
+    tex = (np.sin(xx * 96) * np.sin(yy * 96)) * 4
+    for _ in range(6):
+        fx, fy = rng.integers(1, 9, 2)
+        tex += np.sin(fx * xx + fy * yy + rng.random() * 6.28) * rng.uniform(2, 5)
+    a = a + tex[..., None]
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def rectify(img: Image.Image, horizon: float, cx: float | None = None) -> Image.Image:
+    """Undo ground-plane perspective (FLUX likes to paint paving seen from a
+    standing height). `horizon` is the y of the vanishing line, above the
+    image so negative; fit it from joint rows y_i by making 1 / (y_i - horizon)
+    evenly spaced. Rows of equal real depth come out evenly spaced and the
+    converging joints come out parallel, at the bottom row's scale."""
+    from scipy.ndimage import map_coordinates
+    a = np.asarray(img.convert("RGB"), dtype=np.float32)
+    h, w, _ = a.shape
+    cx = (w - 1) / 2 if cx is None else cx
+    d1 = (h - 1) - horizon
+    v0, v1 = 1 / (0 - horizon), 1 / d1
+    H = int(round((v0 - v1) * d1 * d1))
+    v = v1 + (v0 - v1) * (1 - np.arange(H)[:, None] / (H - 1))
+    ys = np.broadcast_to(horizon + 1 / v, (H, w))
+    # the bottom row is the narrowest strip of ground in view: keep its width
+    xs = cx + (np.arange(w)[None, :] - (w - 1) / 2) * (ys - horizon) / d1
+    out = np.stack([map_coordinates(a[..., c], [ys, xs], order=3, mode="nearest")
+                    for c in range(3)], axis=-1)
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+
+
+def apply_fix(img: Image.Image, fix: dict) -> Image.Image:
+    """Per-candidate repairs from textures.json "fix": {"<n>": {...}}:
+    rectify (horizon y) first, then crop [left, top, right, bottom] as
+    fractions of the (rectified) image."""
+    if "rectify" in fix:
+        img = rectify(img, fix["rectify"])
+    if "crop" in fix:
+        l, t, r, b = fix["crop"]
+        img = img.crop((round(l * img.width), round(t * img.height),
+                        round(r * img.width), round(b * img.height)))
+    return img
+
+
+def make_seamless(img: Image.Image, mode: str, fix: dict | None = None) -> Image.Image:
+    fix = fix or {}
+    img = apply_fix(img, fix)
     a = np.asarray(img.convert("RGB"), dtype=np.float32)
     if mode == "sky":
         # Wide panorama: wrap left-right only, gentle feather
         a = _wrap_x(a, feather=max(4, a.shape[1] // 200))
+    elif mode == "tile":
+        # Repeating surfaces: even out the lighting, then lay the far edge
+        # over the near one in each direction and join along the cheapest
+        # path, keeping whole repeats of a regular pattern. Nothing is moved,
+        # so stones and planks stay whole (a half-shifted copy, the older
+        # method, cut through them and made a cross-shaped repeat)
+        a = _even_out(a)
+        f = max(2, min(a.shape[:2]) // 400)
+        a = _overlap_wrap_x(a, _tile_overlap(a.shape[1], _period(a)), feather=f)
+        at = a.transpose(1, 0, 2)
+        a = _overlap_wrap_x(at, _tile_overlap(at.shape[1], _period(at)), feather=f).transpose(1, 0, 2)
+    elif fix.get("wrap") is False:
+        # Cropped by hand to exactly one unit (a whole shopfront): leave as is
+        pass
     else:
-        side = min(a.shape[:2])
-        a = np.asarray(img.convert("RGB").resize((side, side), Image.LANCZOS), dtype=np.float32)
-        if mode == "tile":
-            a = _even_out(a)
-        f = max(2, side // 256)
-        a = _wrap_x(a, feather=f)
-        if mode in ("tile", "facade"):
-            a = _wrap_x(a.transpose(1, 0, 2), feather=f).transpose(1, 0, 2)
+        # One window bay (facade) or one ground-floor bay (band): trim what
+        # isn't wall, then join the edges through plain wall only
+        # FLUX often paints a soft paper border: trim 3% off the sides and top
+        h, w, _ = a.shape
+        a = a[h * 3 // 100:, w * 3 // 100: w - w * 3 // 100]
+        top, bottom = _wall_rows(a, mode)
+        a = a[top:bottom]
+        a = _even_wall_x(a)
+        a = _overlap_wrap_x(a, _wall_overlap(a))
+        if mode == "facade":
+            a = _overlap_wrap_x(a.transpose(1, 0, 2)).transpose(1, 0, 2)
     return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
 
 
@@ -259,11 +472,17 @@ def stage_seamless(cfg, items, work: Path, args) -> None:
             continue
         dst.mkdir(parents=True, exist_ok=True)
         scores = []
+        stamp = dst / "processed_with.txt"
+        version = PROCESS_VERSION + " " + json.dumps(t.get("fix", {}), sort_keys=True)
+        stale = not stamp.exists() or stamp.read_text().strip() != version
         for c in cands:
             out = dst / c.name
-            if not out.exists() or args.force or out.stat().st_mtime < c.stat().st_mtime:
-                make_seamless(Image.open(c), t["mode"]).save(out)
+            if stale or not out.exists() or args.force or out.stat().st_mtime < c.stat().st_mtime:
+                img = Image.open(c).convert("RGB")
+                fix = t.get("fix", {}).get(c.stem.split("_")[1])
+                (img if t["mode"] == "stripes" else make_seamless(img, t["mode"], fix)).save(out)
             scores.append(f"{seam_score(Image.open(out), t['mode']):.2f}")
+        stamp.write_text(version)
         print(f"{t['name']}: seamless, seam scores {', '.join(scores)}")
 
 
@@ -339,14 +558,21 @@ def stage_export(cfg, items, work: Path, args) -> None:
             print(f"{t['name']}: candidate {n} not ready, skipped")
             continue
         img = Image.open(src).convert("RGB")
+        tile_m = list(t["tile_m"])
         if t["mode"] == "sky":
             size = (t["px"], t["px"] // 2)
+        elif t["mode"] in ("facade", "band", "tile"):
+            # Keep the true shape: width is one bay (or one tile_m), height
+            # follows (joins and crops make tiles slightly off square)
+            ratio = img.height / img.width
+            size = (t["px"], max(4, round(t["px"] * ratio / 4) * 4))
+            tile_m = [tile_m[0], round(tile_m[0] * ratio, 2)]
         else:
             size = (t["px"], t["px"])
         img = img.resize(size, Image.LANCZOS)
         dst = out / f"{t['name']}.webp"
         img.save(dst, "WEBP", quality=88, method=6)
-        manifest[t["name"]] = {"file": dst.name, "mode": t["mode"], "tile_m": t["tile_m"],
+        manifest[t["name"]] = {"file": dst.name, "mode": t["mode"], "tile_m": tile_m,
                                "px": list(size), "kb": round(dst.stat().st_size / 1024, 1),
                                "candidate": n}
         print(f"{t['name']}: #{n} -> {dst.name} {size[0]}x{size[1]} {manifest[t['name']]['kb']} KB")

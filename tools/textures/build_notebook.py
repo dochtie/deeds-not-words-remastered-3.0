@@ -12,6 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOL = (HERE / "make_textures.py").read_text()
 LIST = (HERE / "textures.json").read_text()
+PICKS = json.dumps(json.loads((HERE / "picks.json").read_text()), separators=(", ", ": "))
 
 
 def md(s):
@@ -46,8 +47,8 @@ ONLY = ""  #@param {type:"string"}
 CANDIDATES = 4  #@param {type:"integer"}
 #@markdown Make new options even where some already exist
 REMAKE = False  #@param {type:"boolean"}
-#@markdown Your choices, e.g. `{"cobbles": 2, "grass": 0}`
-PICKS = {}  #@param {type:"raw"}
+#@markdown Your choices, e.g. `{"cobbles": 2, "grass": 0}` (filled in with the current picks)
+PICKS = __PICKS__  #@param {type:"raw"}
 #@markdown Only matters on an L4: tick for a faster but compressed (8-bit) FLUX
 FAST_8BIT_ON_L4 = False  #@param {type:"boolean"}
 """),
@@ -113,8 +114,11 @@ TOOLS = Path("/content/texture-tools")
 TOOLS.mkdir(exist_ok=True)
 (TOOLS / "make_textures.py").write_text(__TOOL__)
 (TOOLS / "textures.json").write_text(__LIST__)
-if not (HOME / "textures.json").exists():
-    (HOME / "textures.json").write_text(__LIST__)
+old = HOME / "textures.json"
+if old.exists() and old.read_text() != __LIST__:
+    old.rename(HOME / "textures.previous.json")  # keep any edits; this notebook's list is newer
+if not old.exists():
+    old.write_text(__LIST__)
 print("Saving to", HOME)
 print("To change a prompt, edit DeedsNotWords-3D/textures/textures.json in Drive and run again.")
 """),
@@ -149,6 +153,7 @@ md(r"""
 src = json.dumps(cells)
 src = src.replace(json.dumps("__TOOL__")[1:-1], json.dumps(repr(TOOL))[1:-1])
 src = src.replace(json.dumps("__LIST__")[1:-1], json.dumps(repr(LIST))[1:-1])
+src = src.replace("__PICKS__", json.dumps(PICKS)[1:-1])
 nb = {"nbformat": 4, "nbformat_minor": 0,
       "metadata": {"accelerator": "GPU",
                    "colab": {"provenance": [], "gpuType": "A100", "name": "textures_colab.ipynb"},
