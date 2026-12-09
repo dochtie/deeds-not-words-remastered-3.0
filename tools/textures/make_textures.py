@@ -95,6 +95,7 @@ def gemini_image(prompt: str, refs: list[Path], model: str) -> Image.Image:
 
 
 _FLUX = None
+_FLUX_8BIT = False
 
 
 def flux(prompt: str, n: int, mode: str, seed: int) -> list[Image.Image]:
@@ -104,16 +105,21 @@ def flux(prompt: str, n: int, mode: str, seed: int) -> list[Image.Image]:
         from diffusers import FluxPipeline, FluxTransformer2DModel
         repo = "black-forest-labs/FLUX.1-schnell"
         total = torch.cuda.get_device_properties(0).total_memory
-        if total < 30e9:
-            # L4 and other ~24 GB cards: the 24 GB transformer doesn't fit, so
-            # load it in 8-bit (about 12 GB; the pictures look the same)
+        if total < 30e9 and _FLUX_8BIT:
+            # Faster on ~24 GB cards, but a compressed model: only when asked
             from diffusers import BitsAndBytesConfig
-            print(f"GPU has {total / 1e9:.0f} GB: loading FLUX in 8-bit", flush=True)
+            print(f"GPU has {total / 1e9:.0f} GB: loading FLUX in 8-bit (--flux-8bit)", flush=True)
             transformer = FluxTransformer2DModel.from_pretrained(
                 repo, subfolder="transformer", torch_dtype=torch.bfloat16,
                 quantization_config=BitsAndBytesConfig(load_in_8bit=True))
             _FLUX = FluxPipeline.from_pretrained(repo, transformer=transformer, torch_dtype=torch.bfloat16)
             _FLUX.enable_model_cpu_offload()
+        elif total < 30e9:
+            # Full model on a ~24 GB card: stream it to the GPU layer by layer.
+            # Same pictures as an A100, several times slower.
+            print(f"GPU has {total / 1e9:.0f} GB: full FLUX, streamed from RAM (slower than an A100)", flush=True)
+            _FLUX = FluxPipeline.from_pretrained(repo, torch_dtype=torch.bfloat16)
+            _FLUX.enable_sequential_cpu_offload()
         else:
             _FLUX = FluxPipeline.from_pretrained(repo, torch_dtype=torch.bfloat16)
             if torch.cuda.mem_get_info()[0] > 60e9:
@@ -360,12 +366,16 @@ def main() -> None:
     ap.add_argument("--candidates", type=int, default=4)
     ap.add_argument("--engine", default="flux", choices=["flux", "imagen", "gemini"])
     ap.add_argument("--seed", type=int, default=1909)
+    ap.add_argument("--flux-8bit", action="store_true",
+                    help="on GPUs under 30 GB, use an 8-bit FLUX (faster, compressed model)")
     ap.add_argument("--imagen-model", default="imagen-4.0-generate-001")
     ap.add_argument("--gemini-model", default="gemini-2.5-flash-image")
     ap.add_argument("--style-ref", default="", help="comma-separated reference textures for --engine gemini")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
 
+    global _FLUX_8BIT
+    _FLUX_8BIT = args.flux_8bit
     cfg = json.loads(args.list.read_text())
     only = {s.strip() for s in args.only.split(",") if s.strip()}
     items = [t for t in cfg["textures"]

@@ -28,7 +28,7 @@ cells = [md(r"""
 
 Makes the remaster's painted textures: cobbles, pavements, grass, building fronts, roofs, interiors and the sky. It makes 4 options for each, turns each option into a seamless tile, and shows them tiled 3 × 3 so you can pick.
 
-**Runtime → Change runtime type → A100 GPU** (an L4 also works: FLUX then loads in a compact 8-bit form). Then **Runtime → Run all**.
+**Runtime → Change runtime type → A100 GPU** (an L4 also works with the same full model, several times slower). Then **Runtime → Run all**.
 
 Everything is saved in **My Drive → DeedsNotWords-3D → textures**. It uses the same Hugging Face token as the 3D notebooks (`HF_TOKEN` secret, or paste it when asked).
 
@@ -48,6 +48,8 @@ CANDIDATES = 4  #@param {type:"integer"}
 REMAKE = False  #@param {type:"boolean"}
 #@markdown Your choices, e.g. `{"cobbles": 2, "grass": 0}`
 PICKS = {}  #@param {type:"raw"}
+#@markdown Only matters on an L4: tick for a faster but compressed (8-bit) FLUX
+FAST_8BIT_ON_L4 = False  #@param {type:"boolean"}
 """),
 code(r"""
 #@title 2 · Set up (about 3 minutes)
@@ -123,7 +125,7 @@ from IPython.display import Image as Show, display
 sel = f'--only "{ONLY}"' if ONLY.strip() else (f"--group {GROUP}" if GROUP != "all" else "")
 cmd = (f'cd {TOOLS} && python make_textures.py generate seamless preview --work "{WORK}" '
        f'--list "{HOME}/textures.json" --engine flux --candidates {CANDIDATES} {sel}'
-       + (" --force" if REMAKE else ""))
+       + (" --force" if REMAKE else "") + (" --flux-8bit" if FAST_8BIT_ON_L4 else ""))
 run(cmd)
 for p in sorted((WORK / "preview").glob("*.png")):
     print(p.stem)
