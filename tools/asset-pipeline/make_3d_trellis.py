@@ -8,7 +8,10 @@ out the background, generates the model and writes:
     2048 px texture) for blender_lowpoly.py to shrink and re-bake;
   * --lowpoly trellis: RAW/<name>.glb, shrunk by TRELLIS.2's own exporter.
 
-Usage: python make_3d_trellis.py --images DIR --high DIR --raw DIR [--only tram]
+Works with assets.json or catalogue.json (--assets). Models already made are
+kept unless --force is given, so a long batch can be resumed.
+
+Usage: python make_3d_trellis.py --images DIR --high DIR --raw DIR [--only tram] [--force]
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ def main() -> None:
                     choices=["512", "1024", "1024_cascade", "1536_cascade"])
     ap.add_argument("--lowpoly", default="blender", choices=["blender", "trellis"])
     ap.add_argument("--seed", type=int, default=1909)
+    ap.add_argument("--force", action="store_true", help="remake models that already exist")
     args = ap.parse_args()
 
     import torch
@@ -72,6 +76,10 @@ def main() -> None:
 
     for a in assets:
         name = a["name"]
+        done = (args.high if args.lowpoly == "blender" else args.raw) / f"{name}.glb"
+        if done.exists() and not args.force:
+            print(f"{name}: already made, kept")
+            continue
         folder = args.images / name
         cands = sorted(p for p in folder.glob("cand_*")
                        if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"})
@@ -107,7 +115,7 @@ def main() -> None:
             out = args.high / f"{name}.glb"
         else:
             glb = o_voxel.postprocess.to_glb(
-                decimation_target=int(a["vertices"]), texture_size=1024, **common)
+                decimation_target=int(a.get("vertices") or a["tris"] // 2), texture_size=1024, **common)
             out = args.raw / f"{name}.glb"
         glb.export(out)
         print(f"{name}: {chosen.name} ({why}), {len(glb.faces)} triangles -> {out.name}")
