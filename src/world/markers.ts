@@ -10,8 +10,8 @@ import type {
 } from '../types/game';
 import { type CityLayout, isPointInSolidBuilding } from './cityData';
 import { M3_BANNER_STEP_IDS } from '../data/missions';
-import { createFaceTexture } from './faceTexture';
-import { attachGroupOutlines } from './outline';
+import { CharacterCrowd } from './entities/storybookCharacter';
+import { MAIN_CHARACTER_LOOKS } from './entities/characterLooks';
 
 export interface WorldMarkers {
   root: THREE.Group;
@@ -43,29 +43,22 @@ interface BeaconSlot {
 
 interface GiverRig {
   group: THREE.Group;
-  torsoMat: THREE.MeshLambertMaterial;
-  skirtMat: THREE.MeshLambertMaterial;
-  hatMat: THREE.MeshLambertMaterial;
-  featherMat: THREE.MeshLambertMaterial;
-  sashMat: THREE.MeshLambertMaterial;
+  /** Which main character stands here (index into GIVER_IDS). */
+  who: number;
+  armRPitch: number;
+  armRRoll: number;
+  armLPitch: number;
   label: THREE.Sprite;
   labelCanvas: HTMLCanvasElement | null;
   labelTex: THREE.CanvasTexture | null;
   labelText: string;
-  armL: THREE.Group;
-  armR: THREE.Group;
   phase: number;
 }
 
-const GIVER_STYLES: Record<
-  CharacterPortraitId,
-  { torso: number; skirt: number; hat: number; feather: number; sash: number }
-> = {
-  pankhurst: { torso: 0x3d2b52, skirt: 0x2a1f38, hat: 0x2b2233, feather: 0x8e44ad, sash: 0x6a1b9a },
-  inglis: { torso: 0x2f4a3a, skirt: 0x223428, hat: 0x3b3b3b, feather: 0xb71c1c, sash: 0xb71c1c },
-  dunlop: { torso: 0x2f3a55, skirt: 0x232a3f, hat: 0x5a3d6b, feather: 0x1b7a43, sash: 0x6a1b9a },
-  macleod: { torso: 0x1b2433, skirt: 0x161c27, hat: 0x111318, feather: 0x111318, sash: 0x1b2433 },
-};
+const GIVER_IDS: readonly CharacterPortraitId[] = ['pankhurst', 'inglis', 'dunlop', 'macleod'];
+/** Mission-givers stand a little larger than life on their plinths, so they read from afar. */
+const GIVER_SCALE = 1.18;
+const GIVER_PLINTH_H = 0.16;
 
 function drawNameLabel(canvas: HTMLCanvasElement, name: string, subtitle: string): void {
   const ctx = canvas.getContext('2d');
@@ -429,72 +422,26 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
   }
 
   // --- 1b. v2.2 Mission-giver characters standing beside start beacons (with name labels) ---
-  const giverFaceTex = createFaceTexture({ skin: '#e9c3a4', hair: '#4a3426', size: 128 });
-  if (giverFaceTex) trackTex(giverFaceTex);
-  const giverHeadMat = trackMat(new THREE.MeshLambertMaterial({ map: giverFaceTex, color: giverFaceTex ? 0xffffff : 0xe9c3a4 }));
-  const giverSkinMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xe9c3a4 }));
-  const giverBootMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x1f1915 }));
-  const giverSkirtGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.42, 0.95, 10));
-  const giverTorsoGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.55, 0.28));
-  const giverArmGeo = trackGeo(new THREE.BoxGeometry(0.13, 0.52, 0.14));
-  giverArmGeo.translate(0, -0.22, 0);
-  const giverHandGeo = trackGeo(new THREE.SphereGeometry(0.07, 6, 4));
-  const giverHeadGeo = trackGeo(new THREE.SphereGeometry(0.19, 16, 10));
-  const giverBrimGeo = trackGeo(new THREE.CylinderGeometry(0.4, 0.42, 0.04, 14));
-  const giverCrownGeo = trackGeo(new THREE.CylinderGeometry(0.2, 0.22, 0.18, 10));
-  const giverFeatherGeo = trackGeo(new THREE.BoxGeometry(0.05, 0.24, 0.14));
-  const giverSashGeo = trackGeo(new THREE.BoxGeometry(0.54, 0.11, 0.31));
-  const giverPlinthGeo = trackGeo(new THREE.CylinderGeometry(0.62, 0.7, 0.16, 16));
+  const giverPlinthGeo = trackGeo(new THREE.CylinderGeometry(0.62, 0.7, GIVER_PLINTH_H, 16));
   const giverPlinthMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x8a6d4b }));
+  const giverPlinths = new THREE.InstancedMesh(giverPlinthGeo, giverPlinthMat, MAX_BEACON_POOL - 1);
+  giverPlinths.count = 0;
+  giverPlinths.frustumCulled = false;
+  root.add(giverPlinths);
+  // All mission-givers: one storybook crowd (one draw call + its outline)
+  const giverCrowd = new CharacterCrowd(MAX_BEACON_POOL - 1, { name: 'mission_givers', outlineThickness: 0.022 });
+  root.add(giverCrowd.mesh);
+  GIVER_IDS.forEach((id, i) => giverCrowd.setLook(i, MAIN_CHARACTER_LOOKS[id]));
+  const giverMatrix = new THREE.Matrix4();
+  const giverQuat = new THREE.Quaternion();
+  const giverPos = new THREE.Vector3();
+  const giverScale = new THREE.Vector3(GIVER_SCALE, GIVER_SCALE, GIVER_SCALE);
+  const giverUp = new THREE.Vector3(0, 1, 0);
 
   const giverRigs: GiverRig[] = [];
   for (let i = 0; i < MAX_BEACON_POOL - 1; i += 1) {
     const group = new THREE.Group();
     group.visible = false;
-    const torsoMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x3d2b52 }));
-    const skirtMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x2a1f38 }));
-    const hatMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x2b2233 }));
-    const featherMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x8e44ad }));
-    const sashMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x6a1b9a }));
-
-    const plinth = new THREE.Mesh(giverPlinthGeo, giverPlinthMat);
-    plinth.position.y = 0.08;
-    const skirt = new THREE.Mesh(giverSkirtGeo, skirtMat);
-    skirt.position.y = 0.62;
-    const legs = new THREE.Mesh(giverArmGeo, giverBootMat);
-    legs.scale.set(2.2, 0.4, 1.2);
-    legs.position.y = 0.26;
-    const torso = new THREE.Mesh(giverTorsoGeo, torsoMat);
-    torso.position.y = 1.36;
-    const sash = new THREE.Mesh(giverSashGeo, sashMat);
-    sash.position.set(0, 1.36, 0.005);
-    sash.rotation.z = -0.62;
-    const head = new THREE.Mesh(giverHeadGeo, giverHeadMat);
-    head.position.y = 1.84;
-    const brim = new THREE.Mesh(giverBrimGeo, hatMat);
-    brim.position.y = 2.0;
-    const crown = new THREE.Mesh(giverCrownGeo, hatMat);
-    crown.position.y = 2.1;
-    const feather = new THREE.Mesh(giverFeatherGeo, featherMat);
-    feather.position.set(0.2, 2.18, -0.03);
-    feather.rotation.z = -0.4;
-
-    const armL = new THREE.Group();
-    armL.position.set(0.3, 1.6, 0);
-    armL.add(new THREE.Mesh(giverArmGeo, torsoMat));
-    const handL = new THREE.Mesh(giverHandGeo, giverSkinMat);
-    handL.position.y = -0.5;
-    armL.add(handL);
-    const armR = new THREE.Group();
-    armR.position.set(-0.3, 1.6, 0);
-    armR.add(new THREE.Mesh(giverArmGeo, torsoMat));
-    const handR = new THREE.Mesh(giverHandGeo, giverSkinMat);
-    handR.position.y = -0.5;
-    armR.add(handR);
-
-    group.add(plinth, legs, skirt, torso, sash, head, brim, crown, feather, armL, armR);
-    attachGroupOutlines(group, 0.022, (m) => m !== plinth);
-
     let labelCanvas: HTMLCanvasElement | null = null;
     let labelTex: THREE.CanvasTexture | null = null;
     if (typeof document !== 'undefined') {
@@ -509,24 +456,21 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
     );
     const label = new THREE.Sprite(labelMat);
     label.scale.set(3.6, 0.9, 1);
-    label.position.y = 2.85;
+    label.position.y = 3.05;
     label.renderOrder = 5;
     group.add(label);
 
     root.add(group);
     giverRigs.push({
       group,
-      torsoMat,
-      skirtMat,
-      hatMat,
-      featherMat,
-      sashMat,
+      who: 0,
+      armRPitch: 0,
+      armRRoll: 0,
+      armLPitch: 0,
       label,
       labelCanvas,
       labelTex,
       labelText: '',
-      armL,
-      armR,
       phase: i * 1.7,
     });
   }
@@ -772,12 +716,7 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
         const slot = beaconPool[used];
         const rig = giverRigs[giversUsed];
         if (rig) {
-          const style = GIVER_STYLES[m.giver] ?? GIVER_STYLES.pankhurst;
-          rig.torsoMat.color.setHex(style.torso);
-          rig.skirtMat.color.setHex(style.skirt);
-          rig.hatMat.color.setHex(style.hat);
-          rig.featherMat.color.setHex(style.feather);
-          rig.sashMat.color.setHex(style.sash);
+          rig.who = Math.max(0, GIVER_IDS.indexOf(m.giver));
           rig.group.visible = true;
           // Stand beside the beacon on clear pavement (never inside a wall)
           const offsets: readonly [number, number][] = [
@@ -891,9 +830,11 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
       elapsed += safeDt;
 
       // Mission givers: face the player, beckon when close
+      giverCrowd.begin();
+      let plinths = 0;
       for (let i = 0; i < giverRigs.length; i += 1) {
         const rig = giverRigs[i];
-        if (!rig.group.visible) continue;
+        if (!rig.group.visible || !root.visible) continue;
         const dx = viewerX - rig.group.position.x;
         const dz = viewerZ - rig.group.position.z;
         const dist = Math.hypot(dx, dz);
@@ -904,13 +845,24 @@ export function createWorldMarkers(layout: CityLayout): WorldMarkers {
         rig.group.rotation.y += diff * Math.min(1, safeDt * 3);
         const beckon = dist < 16;
         const wave = Math.sin(elapsed * (beckon ? 6 : 1.5) + rig.phase);
-        rig.armR.rotation.x = beckon ? -2.3 + wave * 0.35 : wave * 0.06;
-        rig.armR.rotation.z = beckon ? -0.25 : 0;
-        rig.armL.rotation.x = -wave * 0.05;
+        rig.armRPitch = beckon ? -2.3 + wave * 0.35 : wave * 0.06;
+        rig.armRRoll = beckon ? -0.25 : -0.05;
+        rig.armLPitch = -wave * 0.05;
+        const gp = rig.group.position;
+        giverPos.set(gp.x, GIVER_PLINTH_H, gp.z);
+        giverQuat.setFromAxisAngle(giverUp, rig.group.rotation.y);
+        giverMatrix.compose(giverPos, giverQuat, giverScale);
+        giverCrowd.push(rig.who, giverMatrix, 0, 0, rig.armLPitch, rig.armRPitch, 0.05, rig.armRRoll);
+        giverMatrix.makeTranslation(gp.x, GIVER_PLINTH_H / 2, gp.z);
+        giverPlinths.setMatrixAt(plinths, giverMatrix);
+        plinths += 1;
         rig.label.position.y = 2.85 + Math.sin(elapsed * 2 + rig.phase) * 0.06;
         // Up close the on-screen prompt already names the giver; hide the label so it never fills the camera
         rig.label.visible = dist > 7;
       }
+      giverCrowd.end();
+      giverPlinths.count = plinths;
+      giverPlinths.instanceMatrix.needsUpdate = true;
 
       // Animate visible mission beacons
       for (let i = 0; i < beaconPool.length; i += 1) {

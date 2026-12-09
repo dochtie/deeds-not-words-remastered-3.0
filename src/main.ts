@@ -261,6 +261,11 @@ function bootstrap(): void {
     npcs.root,
   );
 
+  // Dev server only: lets tools/preview scripts inspect the scene (draw-call audits)
+  if (import.meta.env.DEV) {
+    (window as unknown as Record<string, unknown>).__dnwDebug = { scene, camera, getRenderer: () => renderer };
+  }
+
   const timingBar = new TimingBarOverlay(document.getElementById('app') ?? document.body);
   const stepChallenge = new StepChallengeOverlay(document.getElementById('app') ?? document.body, {
     onSfx: (name) => soundEngine.playSfx(name),
@@ -1637,6 +1642,7 @@ function bootstrap(): void {
 
     // Update NPCs (140 Citizens, Bobbies, Inspector MacLeod, Black Marias, Grand March)
     const stateBeforeNpcs = store.getState();
+    npcs.setViewCamera(camera);
     const npcRes = npcs.update(
       dt,
       player.position,
