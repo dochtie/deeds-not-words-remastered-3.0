@@ -2,8 +2,9 @@
 """Step 3: make each raw mesh game-ready.
 
 For every WORK/raw/<name>.glb this:
-  * drops the normal map and makes the material matte (the game draws with
-    MeshLambertMaterial, which ignores both), so the file stays small;
+  * drops the normal and metal/roughness maps and makes the material matte
+    (the game draws with MeshLambertMaterial, which ignores them), so the file
+    stays small;
   * scales it to real metres from assets.json, stands it on y = 0 and centres it;
   * runs glTF Transform: Draco geometry, WebP texture, 512 px or smaller
     until the file fits the size budget (150 KB by default);
@@ -42,8 +43,11 @@ def prepare(src: Path, dst: Path, fit: str, metres: float, keep_normal_map: bool
     if mat is not None and hasattr(mat, "metallicFactor"):
         if not keep_normal_map:
             mat.normalTexture = None
+        mat.metallicRoughnessTexture = None
         mat.metallicFactor = 0.0
         mat.roughnessFactor = 0.9
+        if mat.baseColorTexture is not None and mat.baseColorTexture.mode != "RGB":
+            mat.baseColorTexture = mat.baseColorTexture.convert("RGB")
 
     lo, hi = mesh.bounds
     ext = hi - lo
