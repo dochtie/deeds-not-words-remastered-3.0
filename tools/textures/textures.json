@@ -1,0 +1,46 @@
+{
+  "_readme": "Every painted texture in the remaster. 'mode': tile (seamless both ways), facade (one window bay by one storey, seamless both ways), band (ground-floor bay, seamless left-right only), sky (wide panorama, seamless left-right). 'tile_m' is the real size one copy covers in metres [width, height], used by the game's world-space mapping. 'px' is the shipped size. Edit prompts freely; the style text for the mode is added automatically.",
+  "style": {
+    "tile": "hand-painted storybook game texture, seamless tileable, viewed straight on, orthographic, flat even lighting, no cast shadows, no highlights, soft painterly brush strokes with clean shapes, warm Edwardian colours, no text, no people, fills the whole frame edge to edge",
+    "facade": "hand-painted storybook game texture of a building facade, orthographic front elevation viewed straight on with no perspective, flat even lighting, no cast shadows, soft painterly brush strokes, clean simple shapes, warm Edwardian colours, exactly one window bay wide and one storey high, the wall continues past every edge, no sky, no ground, no text, no people",
+    "band": "hand-painted storybook game texture of a ground-floor building facade, orthographic front elevation viewed straight on with no perspective, flat even lighting, no cast shadows, soft painterly brush strokes, clean simple shapes, warm Edwardian colours, the wall continues past the left and right edges, pavement line at the bottom edge, no sky, no people",
+    "sky": "hand-painted storybook sky panorama, soft painterly clouds, gentle gradient, warm and friendly, no ground, no buildings, no birds, no text"
+  },
+  "textures": [
+    {"name": "cobbles", "group": "ground", "mode": "tile", "tile_m": [2.4, 2.4], "px": 512, "prompt": "Edinburgh granite cobblestone setts in neat rows, grey and blue-grey stones with dark mortar gaps, a few warm brown stones"},
+    {"name": "flagstones", "group": "ground", "mode": "tile", "tile_m": [3.0, 3.0], "px": 512, "prompt": "pale Caithness flagstone pavement, large rectangular slabs in a running pattern, light grey-beige stone with thin joints"},
+    {"name": "grass", "group": "ground", "mode": "tile", "tile_m": [4.0, 4.0], "px": 512, "prompt": "neat park lawn grass seen from above, lush green with a few tiny daisies and clover, soft tufts"},
+    {"name": "gravel_path", "group": "ground", "mode": "tile", "tile_m": [3.0, 3.0], "px": 512, "prompt": "fine golden-beige gravel path seen from above, small rounded pebbles"},
+    {"name": "tram_track", "group": "ground", "mode": "tile", "tile_m": [2.4, 2.4], "px": 512, "prompt": "grey granite cobblestone setts seen from above with two parallel polished steel tram rails running straight from top to bottom, evenly spaced, the rails set flush into the stones"},
+
+    {"name": "sandstone_upper", "group": "facade", "mode": "facade", "tile_m": [3.6, 3.4], "px": 512, "prompt": "Edinburgh honey-coloured sandstone ashlar wall with one tall white-painted Georgian sash window in the centre, stone sill and lintel, a warm glow behind thin curtains"},
+    {"name": "sandstone_upper_b", "group": "facade", "mode": "facade", "tile_m": [3.6, 3.4], "px": 512, "prompt": "Edinburgh pale grey sandstone ashlar wall with one tall sash window with dark green shutters and a small iron flower box of red geraniums"},
+    {"name": "sandstone_ground", "group": "facade", "mode": "band", "tile_m": [3.6, 4.0], "px": 512, "prompt": "Edinburgh honey-coloured sandstone ground floor with a black-painted panelled front door under a semicircular fanlight, three stone steps, a brass door knocker"},
+    {"name": "brick_upper", "group": "facade", "mode": "facade", "tile_m": [3.4, 3.2], "px": 512, "prompt": "London red brick wall in Flemish bond with one white-painted sash window with a gauged brick arch above and a stone sill"},
+    {"name": "brick_ground", "group": "facade", "mode": "band", "tile_m": [3.4, 3.8], "px": 512, "prompt": "London red brick ground floor with a dark green painted door and a white stone doorcase, a boot scraper and a small brass number plate"},
+    {"name": "shopfront_green", "group": "facade", "mode": "band", "tile_m": [4.0, 4.0], "px": 512, "prompt": "Edwardian shopfront in glossy dark green painted wood with gold lining, a large display window of books and parcels, a glazed door, a blank cream fascia board above"},
+    {"name": "shopfront_maroon", "group": "facade", "mode": "band", "tile_m": [4.0, 4.0], "px": 512, "prompt": "Edwardian tea room shopfront in maroon painted wood with gold lining, lace curtains behind a big window with cakes on stands, a glazed door, a blank cream fascia board above"},
+    {"name": "shopfront_navy", "group": "facade", "mode": "band", "tile_m": [4.0, 4.0], "px": 512, "prompt": "Edwardian grocer's shopfront in navy blue painted wood, a big window with jars and tins, crates of apples and cabbages on the pavement, a blank cream fascia board above"},
+    {"name": "landmark_ashlar", "group": "facade", "mode": "facade", "tile_m": [4.0, 4.0], "px": 512, "prompt": "grand civic building wall of smooth cream ashlar stone with one tall round-arched window between two flat carved pilasters, a moulded string course"},
+
+    {"name": "slate_roof", "group": "roof", "mode": "tile", "tile_m": [2.0, 2.0], "px": 512, "prompt": "Scottish blue-grey slate roof tiles in overlapping rows seen straight on, slightly uneven edges, subtle purple and green tints"},
+    {"name": "copper_roof", "group": "roof", "mode": "tile", "tile_m": [2.0, 2.0], "px": 512, "prompt": "weathered verdigris copper roof with standing seams in vertical strips, soft green and turquoise patina"},
+    {"name": "red_tile_roof", "group": "roof", "mode": "tile", "tile_m": [2.0, 2.0], "px": 512, "prompt": "warm terracotta clay roof tiles in overlapping rows seen straight on"},
+
+    {"name": "ashlar_plain", "group": "material", "mode": "tile", "tile_m": [3.0, 3.0], "px": 512, "prompt": "plain honey-coloured sandstone ashlar wall of large neat rectangular blocks with fine joints, gentle colour variation between blocks"},
+    {"name": "brick_plain", "group": "material", "mode": "tile", "tile_m": [2.0, 2.0], "px": 512, "prompt": "plain warm red brick wall in Flemish bond with cream lime mortar, gentle colour variation between bricks"},
+    {"name": "wood_planks", "group": "material", "mode": "tile", "tile_m": [1.5, 1.5], "px": 512, "prompt": "painted wooden planks running left to right, slightly worn green paint with honey-coloured wood showing through at the edges"},
+    {"name": "awning_wspu", "group": "material", "mode": "tile", "tile_m": [1.2, 1.2], "px": 256, "prompt": "striped canvas awning fabric with broad vertical stripes of purple, white and green, soft woven texture"},
+
+    {"name": "parquet_floor", "group": "interior", "mode": "tile", "tile_m": [2.0, 2.0], "px": 512, "prompt": "polished oak parquet floor in a herringbone pattern seen from above, warm honey and amber tones"},
+    {"name": "floorboards", "group": "interior", "mode": "tile", "tile_m": [2.0, 2.0], "px": 512, "prompt": "old wide pine floorboards seen from above running top to bottom, warm brown with a few nail heads"},
+    {"name": "wallpaper_green", "group": "interior", "mode": "tile", "tile_m": [1.0, 1.0], "px": 512, "prompt": "Arts and Crafts wallpaper with a repeating pattern of willow leaves and small flowers in sage and deep green on cream"},
+    {"name": "wallpaper_rose", "group": "interior", "mode": "tile", "tile_m": [1.0, 1.0], "px": 512, "prompt": "Edwardian tea room wallpaper with a repeating pattern of small pink roses and trailing ribbons on pale cream stripes"},
+    {"name": "wood_panelling", "group": "interior", "mode": "tile", "tile_m": [1.6, 1.6], "px": 512, "prompt": "dark polished oak wall panelling with raised rectangular panels in a grid"},
+    {"name": "cellar_brick", "group": "interior", "mode": "tile", "tile_m": [2.0, 2.0], "px": 512, "prompt": "whitewashed brick cellar wall, the whitewash flaking in places to show red brick"},
+    {"name": "encaustic_tiles", "group": "interior", "mode": "tile", "tile_m": [1.2, 1.2], "px": 512, "prompt": "Victorian encaustic floor tiles in a geometric pattern of terracotta, cream, black and blue, seen from above"},
+    {"name": "carpet_red", "group": "interior", "mode": "tile", "tile_m": [2.0, 2.0], "px": 512, "prompt": "rich crimson carpet with a small repeating gold diamond pattern, seen from above"},
+
+    {"name": "sky", "group": "sky", "mode": "sky", "tile_m": [0, 0], "px": 2048, "prompt": "a bright late-morning sky over Edinburgh in spring, soft blue at the top fading to warm cream near the horizon, big fluffy painted clouds"}
+  ]
+}
