@@ -1,0 +1,26 @@
+{
+  "_readme": "One entry per model. 'fit' says which size to match: 'height' (upright things) or 'length' (longest side along the ground). 'metres' is that real-world size. 'vertices' is the rough vertex budget (about 2 triangles per vertex). Change prompts freely; the style text in 'style' is added to every prompt.",
+  "style": "single object, whole object in view, three-quarter front view from slightly above, centred, isolated on a plain white background, stylised 3D game asset, chunky clean shapes, bright storybook colours, soft even studio lighting, no shadow, no text, no people",
+  "assets": [
+    { "name": "tram", "fit": "length", "metres": 8.0, "vertices": 2000,
+      "prompt": "a 1909 Edinburgh open-top double-decker electric tram, maroon and cream paint, brass details, curved staircase at the back" },
+    { "name": "gaslamp", "fit": "height", "metres": 4.2, "vertices": 700,
+      "prompt": "a Victorian cast-iron street gas lamp post with a glass lantern on top, dark green paint" },
+    { "name": "pillar_box", "fit": "height", "metres": 1.6, "vertices": 700,
+      "prompt": "a Victorian red cast-iron hexagonal pillar box for posting letters, with a crown on top" },
+    { "name": "bench", "fit": "length", "metres": 1.9, "vertices": 700,
+      "prompt": "a Victorian park bench with dark green cast-iron ends and brown wooden slats" },
+    { "name": "bicycle", "fit": "length", "metres": 1.8, "vertices": 1200,
+      "prompt": "an Edwardian black safety bicycle with a leather saddle and a wicker basket on the front" },
+    { "name": "motorcar", "fit": "length", "metres": 4.2, "vertices": 1800,
+      "prompt": "a 1910 open-top touring motorcar painted purple with green and white trim, brass headlamps, spoked wheels" },
+    { "name": "press_van", "fit": "length", "metres": 4.6, "vertices": 1800,
+      "prompt": "a 1909 motor delivery van with a tall plain dark-blue box body, cream trim, spoked wheels" },
+    { "name": "police_van", "fit": "length", "metres": 4.8, "vertices": 1800,
+      "prompt": "a 1909 black enclosed motor police van with small barred windows and spoked wheels" },
+    { "name": "news_kiosk", "fit": "height", "metres": 3.0, "vertices": 900,
+      "prompt": "a small Edwardian wooden newspaper kiosk with a green roof and a counter at the front" },
+    { "name": "soapbox", "fit": "height", "metres": 0.6, "vertices": 500,
+      "prompt": "a wooden soapbox crate for a speaker to stand on, with a purple, white and green sash draped over it" }
+  ]
+}
