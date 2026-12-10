@@ -22,6 +22,8 @@ export interface MpConnectOptions {
   roomCode: string;
   name: string;
   isHost: boolean;
+  /** Teacher password, sent only when hosting on the live server. */
+  hostPassword?: string;
   outfitStyle: OutfitStyle;
   sashColor: SashColor;
 }
@@ -43,6 +45,69 @@ export interface MpClientCallbacks {
 }
 
 const SERVER_URL_STORAGE_KEY = 'dnw_mp_server_url';
+const HOST_PASSWORD_STORAGE_KEY = 'dnw_mp_host_password';
+
+/** The teacher password remembered on this device (the teacher's own computer). */
+export function getSavedHostPassword(): string {
+  try {
+    return typeof localStorage !== 'undefined'
+      ? (localStorage.getItem(HOST_PASSWORD_STORAGE_KEY) ?? '')
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveHostPassword(password: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (password) localStorage.setItem(HOST_PASSWORD_STORAGE_KEY, password);
+    else localStorage.removeItem(HOST_PASSWORD_STORAGE_KEY);
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+/**
+ * The live server the game uses when nobody has typed one in.
+ *
+ * Production builds read VITE_MP_SERVER_URL from .env.production (the relay Worker in
+ * worker/wrangler.jsonc, routed at beta.mrwilliams.co.uk/ws). A production build without
+ * it falls back to this page's own address (wss://<this host>/ws). In `vite dev` the
+ * default is empty (Local Practice) unless VITE_MP_SERVER_URL is set.
+ */
+export function getDefaultServerUrl(): string {
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | boolean | undefined> })
+    .env;
+  const fromEnv = typeof env?.VITE_MP_SERVER_URL === 'string' ? env.VITE_MP_SERVER_URL.trim() : '';
+  if (fromEnv) return fromEnv;
+  if (
+    env?.PROD === true &&
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'https:' || window.location.protocol === 'http:')
+  ) {
+    return window.location.origin;
+  }
+  return '';
+}
+
+function sameServer(a: string, b: string): boolean {
+  const norm = (u: string) =>
+    u
+      .trim()
+      .replace(/\/+$/, '')
+      .replace(/\/ws$/, '')
+      .replace(/^wss:\/\//, 'https://')
+      .replace(/^ws:\/\//, 'http://')
+      .toLowerCase();
+  return norm(a) === norm(b);
+}
+
+/** True when `url` is the built-in relay, so it need not be saved or shared in links. */
+export function isDefaultServerUrl(url: string): boolean {
+  const def = getDefaultServerUrl();
+  return !!def && sameServer(url, def);
+}
 
 export function getSavedServerUrl(): string {
   const fromQuery =
@@ -60,17 +125,15 @@ export function getSavedServerUrl(): string {
     // Ignore storage issues
   }
 
-  const fromEnv =
-    (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
-      ?.VITE_MP_SERVER_URL ?? '';
-  return fromEnv.trim();
+  return getDefaultServerUrl();
 }
 
 export function saveServerUrl(url: string): void {
   try {
     if (typeof localStorage !== 'undefined') {
       const cleaned = url.trim();
-      if (cleaned) {
+      // Only remember a server someone chose; the built-in one is always the fallback.
+      if (cleaned && !isDefaultServerUrl(cleaned)) {
         localStorage.setItem(SERVER_URL_STORAGE_KEY, cleaned);
       } else {
         localStorage.removeItem(SERVER_URL_STORAGE_KEY);
@@ -317,10 +380,10 @@ export class MultiplayerClient {
   // ==========================================================================
 
   private connectWebSocket(opts: MpConnectOptions, code: string): void {
-    const baseUrl = (opts.serverUrl ?? '').trim();
+    const baseUrl = (opts.serverUrl ?? '').trim() || getDefaultServerUrl();
     if (!baseUrl) {
       this.callbacks.onError(
-        'No live server URL set. Enter your Cloudflare Worker URL or switch to Local Practice / Multi-Tab mode!',
+        'No live server here. Open the game from beta.mrwilliams.co.uk, or switch to Local Practice / Multi-Tab mode!',
       );
       return;
     }
@@ -341,6 +404,7 @@ export class MultiplayerClient {
         roomCode: code,
         name: opts.name,
         isHost: opts.isHost,
+        ...(opts.isHost && opts.hostPassword ? { hostPassword: opts.hostPassword } : {}),
         outfitStyle: opts.outfitStyle,
         sashColor: opts.sashColor,
       };

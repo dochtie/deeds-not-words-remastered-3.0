@@ -309,6 +309,8 @@ export type ClientMessage =
       roomCode: string;
       name: string;
       isHost: boolean;
+      /** Teacher password; the live server only lets a host in with it. */
+      hostPassword?: string;
       outfitStyle: OutfitStyle;
       sashColor: SashColor;
     }

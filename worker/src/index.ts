@@ -4,10 +4,24 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from '../../src/multiplayer/protocol';
+import {
+  decideJoin,
+  HostAttemptLimiter,
+  passwordsMatch,
+  type HostPasswordCheck,
+} from '../../src/multiplayer/hostGate';
 
 interface Env {
   CLASSROOM_ROOMS: DurableObjectNamespace;
+  /** Teacher password for hosting. A Worker secret: never in the repo. */
+  HOST_PASSWORD?: string;
 }
+
+/** Every Room Code goes to this one Durable Object: one class game at a time. */
+const CLASSROOM_OBJECT_NAME = 'classroom';
+
+/** Pause before answering a wrong host password, to slow down guessing. */
+const WRONG_PASSWORD_DELAY_MS = 1500;
 
 interface AttachedClient {
   socket: WebSocket;
@@ -54,7 +68,7 @@ export default {
         });
       }
 
-      const id = env.CLASSROOM_ROOMS.idFromName(roomCode);
+      const id = env.CLASSROOM_ROOMS.idFromName(CLASSROOM_OBJECT_NAME);
       const stub = env.CLASSROOM_ROOMS.get(id);
       return stub.fetch(request);
     }
@@ -64,24 +78,21 @@ export default {
 };
 
 export class ClassroomRoomDO {
+  private readonly env: Env;
+  private readonly hostAttempts = new HostAttemptLimiter();
   private engine: ClassroomRoomEngine | null = null;
   private clients = new Map<WebSocket, AttachedClient>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private lastTickMs = Date.now();
 
+  constructor(_state: DurableObjectState, env: Env) {
+    this.env = env;
+  }
+
   async fetch(request: Request): Promise<Response> {
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });
-    }
-
-    const url = new URL(request.url);
-    const roomCode = normalizeRoomCode(url.searchParams.get('room') ?? 'VOTE') || 'VOTE';
-
-    if (!this.engine) {
-      this.engine = new ClassroomRoomEngine(roomCode, (targetId, msg) => {
-        this.sendEffect(targetId, msg);
-      });
     }
 
     const pair = new WebSocketPair();
@@ -95,20 +106,26 @@ export class ClassroomRoomDO {
       isHost: false,
     };
     this.clients.set(serverSocket, meta);
-    this.ensureTickRunning();
 
     serverSocket.addEventListener('message', (event) => {
       if (typeof event.data !== 'string') return;
+      let msg: ClientMessage;
       try {
-        const msg = JSON.parse(event.data) as ClientMessage;
-        this.handleClientMessage(meta, msg);
+        msg = JSON.parse(event.data) as ClientMessage;
       } catch {
         this.safeSend(serverSocket, { type: 'error', message: 'Invalid message format.' });
+        return;
+      }
+      if (msg.type === 'join') {
+        void this.handleJoin(meta, msg);
+      } else {
+        this.handleClientMessage(meta, msg);
       }
     });
 
     const cleanup = () => {
-      this.clients.delete(serverSocket);
+      // Already removed (e.g. its game was ended): its player id means nothing to the new game.
+      if (!this.clients.delete(serverSocket)) return;
       if (meta.playerId && this.engine) {
         this.engine.leavePlayer(meta.playerId);
       }
@@ -125,19 +142,56 @@ export class ClassroomRoomDO {
     return new Response(null, { status: 101, webSocket: clientSocket });
   }
 
-  private handleClientMessage(client: AttachedClient, msg: ClientMessage): void {
-    const engine = this.engine;
-    if (!engine) return;
+  private async checkHostPassword(given: string | undefined): Promise<HostPasswordCheck> {
+    const expected = this.env.HOST_PASSWORD ?? '';
+    if (!expected) return 'not_configured';
+    const now = Date.now();
+    if (this.hostAttempts.isLocked(now)) return 'locked';
+    if (await passwordsMatch(given ?? '', expected)) return 'ok';
+    this.hostAttempts.recordFailure(now);
+    await new Promise((resolve) => setTimeout(resolve, WRONG_PASSWORD_DELAY_MS));
+    return 'wrong';
+  }
 
-    if (msg.type === 'ping') {
-      this.safeSend(client.socket, { type: 'pong', t: msg.t });
+  private async handleJoin(
+    client: AttachedClient,
+    msg: Extract<ClientMessage, { type: 'join' }>,
+  ): Promise<void> {
+    if (client.playerId) return; // already joined on this socket
+    const roomCode = normalizeRoomCode(msg.roomCode);
+    const password: HostPasswordCheck = msg.isHost
+      ? await this.checkHostPassword(msg.hostPassword)
+      : 'wrong';
+    if (!this.clients.has(client.socket)) return; // left while we checked
+
+    const decision = decideJoin({
+      isHost: msg.isHost,
+      roomCode,
+      password,
+      runningRoomCode: this.engine?.roomCode ?? null,
+    });
+
+    if (decision.kind === 'reject') {
+      this.safeSend(client.socket, { type: 'error', message: decision.message });
+      this.closeSocket(client.socket, 'Join refused');
       return;
     }
 
-    if (msg.type === 'join') {
+    if (decision.kind === 'host' && decision.endRunningGame) {
+      this.endRunningGame(client.socket);
+    }
+    if (!this.engine) {
+      this.engine = new ClassroomRoomEngine(roomCode, (targetId, out) => {
+        this.sendEffect(targetId, out);
+      });
+    }
+    this.ensureTickRunning();
+
+    const engine = this.engine;
+    {
       const joined = engine.joinPlayer({
         name: msg.name,
-        isHost: msg.isHost,
+        isHost: decision.kind === 'host',
         outfitStyle: msg.outfitStyle,
         sashColor: msg.sashColor,
       });
@@ -151,10 +205,39 @@ export class ClassroomRoomDO {
         snapshot: joined.snapshot,
       });
       this.broadcastSnapshot();
+    }
+  }
+
+  /** The teacher opened a new Room Code: send everyone else in the old game back to the lobby. */
+  private endRunningGame(keep: WebSocket): void {
+    for (const sock of [...this.clients.keys()]) {
+      if (sock === keep) continue;
+      this.safeSend(sock, {
+        type: 'error',
+        message: 'Your teacher has started a new class game. Ask for the new Room Code.',
+      });
+      this.closeSocket(sock, 'New class game');
+      this.clients.delete(sock);
+    }
+    this.engine = null;
+  }
+
+  private closeSocket(sock: WebSocket, reason: string): void {
+    try {
+      sock.close(1000, reason);
+    } catch {
+      // Ignore
+    }
+  }
+
+  private handleClientMessage(client: AttachedClient, msg: ClientMessage): void {
+    if (msg.type === 'ping') {
+      this.safeSend(client.socket, { type: 'pong', t: msg.t });
       return;
     }
 
-    if (!client.playerId) return;
+    const engine = this.engine;
+    if (!engine || !client.playerId) return;
 
     switch (msg.type) {
       case 'state':

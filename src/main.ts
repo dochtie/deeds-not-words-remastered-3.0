@@ -77,6 +77,8 @@ import {
 import {
   MultiplayerClient,
   getSavedServerUrl,
+  isDefaultServerUrl,
+  saveHostPassword,
   type MpConnectOptions,
 } from './multiplayer/client';
 import { RemotePlayerRenderer } from './multiplayer/remotePlayers';
@@ -1203,7 +1205,7 @@ function bootstrap(): void {
       const url = new URL(window.location.href);
       url.searchParams.set('room', mpClient.getRoomCode());
       const srv = getSavedServerUrl();
-      if (mpClient.getTransport() === 'ws' && srv) {
+      if (mpClient.getTransport() === 'ws' && srv && !isDefaultServerUrl(srv)) {
         url.searchParams.set('server', srv);
       } else {
         url.searchParams.delete('server');
@@ -1281,6 +1283,8 @@ function bootstrap(): void {
       }
     },
     onError: (message) => {
+      // Don't keep offering a password the live server refused.
+      if (message.startsWith('Wrong teacher password')) saveHostPassword('');
       if (store.getState().screen === 'multiplayer_lobby') {
         mpLobby.showStatus(message);
       } else {

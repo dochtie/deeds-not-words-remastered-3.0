@@ -5,7 +5,10 @@ import {
   sanitizePlayerName,
 } from './protocol';
 import {
+  getDefaultServerUrl,
+  getSavedHostPassword,
   getSavedServerUrl,
+  saveHostPassword,
   saveServerUrl,
   type MpConnectOptions,
   type MpTransportKind,
@@ -168,7 +171,19 @@ export class MultiplayerLobbyModal {
     hostBtn.type = 'button';
     hostBtn.dataset.testid = 'btn-mp-host';
 
-    hostCard.append(hostCodeField, hostBtn);
+    // Live server only: pupils cannot open a class game without the teacher password.
+    const hostPasswordField = el('label', 'dnw-mp-field');
+    hostPasswordField.appendChild(el('span', undefined, 'Teacher Password'));
+    const hostPasswordInput = document.createElement('input');
+    hostPasswordInput.type = 'password';
+    hostPasswordInput.className = 'dnw-name-input';
+    hostPasswordInput.autocomplete = 'current-password';
+    hostPasswordInput.placeholder = 'Only the teacher can host';
+    hostPasswordInput.value = getSavedHostPassword();
+    hostPasswordInput.dataset.testid = 'mp-host-password';
+    hostPasswordField.appendChild(hostPasswordInput);
+
+    hostCard.append(hostCodeField, hostPasswordField, hostBtn);
     cols.append(joinCard, hostCard);
 
     // --- CONNECTION FOOTER (Live WebSocket Server vs Local Multi-Tab / Practice Bots) ---
@@ -193,7 +208,7 @@ export class MultiplayerLobbyModal {
     const serverInput = document.createElement('input');
     serverInput.type = 'text';
     serverInput.className = 'dnw-name-input dnw-mp-server-input';
-    serverInput.placeholder = 'wss://dnw-multiplayer.<your-account>.workers.dev';
+    serverInput.placeholder = getDefaultServerUrl() || 'wss://your-relay.example/ws';
     serverInput.value = savedUrl;
     serverInput.dataset.testid = 'mp-server-url';
     serverInput.addEventListener('change', () => saveServerUrl(serverInput.value));
@@ -201,7 +216,9 @@ export class MultiplayerLobbyModal {
     const serverHint = el(
       'p',
       'dnw-mp-server-hint',
-      'For 30 Chromebooks: deploy the included Cloudflare Worker in /worker (takes 2 mins) and paste its wss:// address here. Or use Local Practice mode to try Host Whiteboard + Bots right now!',
+      getDefaultServerUrl()
+        ? 'Live Class Server is built in: pupils just enter the Room Code. Only change this address if you run your own relay.'
+        : 'No live server is set for this copy of the game. Open it from beta.mrwilliams.co.uk, or use Local Practice mode to try Host Whiteboard + Bots right now!',
     );
     serverRow.append(serverInput, serverHint);
 
@@ -209,6 +226,7 @@ export class MultiplayerLobbyModal {
       wsTab.classList.toggle('is-active', transport === 'ws');
       localTab.classList.toggle('is-active', transport === 'local');
       serverRow.hidden = transport !== 'ws';
+      hostPasswordField.hidden = transport !== 'ws';
     };
     wsTab.addEventListener('click', () => {
       transport = 'ws';
@@ -248,8 +266,15 @@ export class MultiplayerLobbyModal {
     hostBtn.addEventListener('click', () => {
       const code = normalizeRoomCode(hostCodeInput.value) || generateRoomCode(4);
       hostCodeInput.value = code;
+      const hostPassword = hostPasswordInput.value;
       if (transport === 'ws') {
+        if (!hostPassword) {
+          this.showStatus('Enter the teacher password to host a live class game.');
+          hostPasswordInput.focus();
+          return;
+        }
         saveServerUrl(serverInput.value);
+        saveHostPassword(hostPassword);
       }
       this.showStatus(`Opening Host Whiteboard for room ${code}…`);
       this.callbacks.onConnect({
@@ -258,6 +283,7 @@ export class MultiplayerLobbyModal {
         roomCode: code,
         name: 'Teacher Host',
         isHost: true,
+        hostPassword: transport === 'ws' ? hostPassword : undefined,
         outfitStyle: params.customization.outfitStyle,
         sashColor: params.customization.sashColor,
       });

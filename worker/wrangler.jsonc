@@ -1,0 +1,30 @@
+// Classroom multiplayer relay for Deeds Not Words 3.0.
+//
+// beta.mrwilliams.co.uk is served by the Cloudflare Pages project "deeds-not-words-3",
+// which builds this repo on every push to main. This Worker sits on the same hostname
+// at /ws (one Durable Object per room code), so the game's lobby connects to its own
+// address automatically: nobody has to paste a Worker URL.
+//
+// The Pages build (scripts/cloudflare-pages-build.sh) deploys this Worker too, on every push
+// to main, so the game and the relay always match. By hand: npm run deploy:relay
+//
+// One class game at a time: every Room Code goes to one Durable Object, and only the
+// teacher can host, with the HOST_PASSWORD Worker secret (set in Cloudflare, never here).
+// Change it: npx wrangler secret put HOST_PASSWORD -c worker/wrangler.jsonc
+// Local dev: put HOST_PASSWORD=... in worker/.dev.vars (git-ignored).
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "dnw-multiplayer",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "routes": [
+    { "pattern": "beta.mrwilliams.co.uk/ws*", "zone_name": "mrwilliams.co.uk" },
+    { "pattern": "beta.mrwilliams.co.uk/health", "zone_name": "mrwilliams.co.uk" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "CLASSROOM_ROOMS", "class_name": "ClassroomRoomDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ClassroomRoomDO"] }],
+  "observability": { "enabled": true }
+}
