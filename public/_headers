@@ -1,0 +1,4 @@
+# Beta only (beta.mrwilliams.co.uk): keep it out of search results.
+# Remove this file when the remaster becomes the live game.
+/*
+  X-Robots-Tag: noindex

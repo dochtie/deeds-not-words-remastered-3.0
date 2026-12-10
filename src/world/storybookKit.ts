@@ -69,6 +69,20 @@ export class Kit {
     return this;
   }
 
+  /** Drops parts smaller than `minSize` (bounding-box diagonal, m): for distant versions. */
+  dropSmallParts(minSize: number): this {
+    const box = new THREE.Box3();
+    for (let i = this.parts.length - 1; i >= 0; i -= 1) {
+      box.setFromBufferAttribute(this.parts[i].getAttribute('position') as THREE.BufferAttribute);
+      if (box.min.distanceTo(box.max) >= minSize) continue;
+      this.parts[i].dispose();
+      this.parts.splice(i, 1);
+      this.paintFlags.splice(i, 1);
+      this.propFlags.splice(i, 1);
+    }
+    return this;
+  }
+
   /** Like build(), for street furniture: always carries aProp = (paint, sway, glow). */
   buildProp(): THREE.BufferGeometry {
     const flags = this.propFlags.slice();

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ball, box, drumX, drumZ, Kit, rbox, rod, v, withInkHull } from './storybookKit';
+import { archRoof, ball as kitBall, box, drumX, drumZ, Kit, rbox, rod, v, withInkHull } from './storybookKit';
 
 /**
  * Storybook street furniture: chunky, rounded, brightly painted pieces with a baked ink
@@ -43,7 +43,9 @@ export type FurnitureKind =
   | 'pigeons'
   | 'streetSign'
   | 'parkedBicycle'
-  | 'organGrinder';
+  | 'organGrinder'
+  | 'dormer'
+  | 'chimneyStack';
 
 // ---- Palette --------------------------------------------------------------------------------
 
@@ -68,8 +70,15 @@ const FLOWERS = [0xe0475e, 0xf2b630, 0xf3f0e6, 0xb55fd0, 0xff8c5a, 0xe86fa8];
 
 // ---- Local shape helpers ---------------------------------------------------------------------
 
+/** While true, the helpers build the cheaper distant version of a model. */
+let LOW = false;
+const lowSeg = (seg: number) => (LOW ? Math.max(4, Math.ceil(seg / 2)) : seg);
+const ball = (r: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, seg = 6) =>
+  kitBall(r, x, y, z, sx, sy, sz, LOW ? Math.max(4, seg - 2) : seg);
+
 /** A lathed shape about the Y axis: points are [radius, height]. */
 function lathe(points: [number, number][], seg: number, x = 0, y = 0, z = 0): THREE.BufferGeometry {
+  seg = lowSeg(seg);
   const g = new THREE.LatheGeometry(
     points.map(([r, h]) => new THREE.Vector2(Math.max(0.0001, r), h)),
     seg,
@@ -79,13 +88,13 @@ function lathe(points: [number, number][], seg: number, x = 0, y = 0, z = 0): TH
 }
 
 function cyl(rt: number, rb: number, h: number, seg: number, x: number, y: number, z: number): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(rt, rb, h, seg);
+  const g = new THREE.CylinderGeometry(rt, rb, h, lowSeg(seg));
   g.translate(x, y, z);
   return g;
 }
 
 function blob(r: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1): THREE.BufferGeometry {
-  const g = new THREE.IcosahedronGeometry(r, 1);
+  const g = new THREE.IcosahedronGeometry(r, LOW ? 0 : 1);
   g.scale(sx, sy, sz);
   g.translate(x, y, z);
   return g;
@@ -96,11 +105,14 @@ function rotY(g: THREE.BufferGeometry, a: number): THREE.BufferGeometry {
   return g;
 }
 
-/** A small posy: three coloured balls. */
+/** A small posy: three chunky faceted flower heads (left out of the distant version). */
 function posy(k: Kit, x: number, y: number, z: number, seed: number, r = 0.11, sway = 0): void {
+  if (LOW) return;
   for (let i = 0; i < 3; i += 1) {
     const a = seed * 2.1 + i * 2.09;
-    k.prop(ball(r, x + Math.cos(a) * r * 0.9, y + (i % 2) * r * 0.5, z + Math.sin(a) * r * 0.9, 1, 1, 1, 5), FLOWERS[(seed + i) % FLOWERS.length], { sway });
+    const g = new THREE.IcosahedronGeometry(r, 0);
+    g.translate(x + Math.cos(a) * r * 0.9, y + (i % 2) * r * 0.5, z + Math.sin(a) * r * 0.9);
+    k.prop(g, FLOWERS[(seed + i) % FLOWERS.length], { sway });
   }
 }
 
@@ -644,7 +656,44 @@ function organGrinder(): Kit {
 
 // ---- Catalogue ------------------------------------------------------------------------------
 
+// ---- Rooftops -------------------------------------------------------------------------------
+
+/** A dormer window with a rounded lead cap; front faces +Z, it reaches 2.6 m back into the roof. */
+function dormer(): Kit {
+  const k = new Kit();
+  const SLATE = 0x4d5868;
+  k.add(box(1.8, 1.55, 2.6, 0, 0.78, -1.3), SLATE);
+  // Rounded cap over the front
+  const cap = archRoof(1.05, Math.PI * 0.42, 2.8, 0.55, 1.45, -1.25);
+  k.add(cap, 0x3f4856);
+  // Painted frame, glass and glazing bars
+  k.add(rbox(1.42, 1.18, 0.12, 0.05, 0, 0.82, 0.02), CREAM);
+  k.add(box(1.08, 0.86, 0.06, 0, 0.84, 0.07), 0x2c3a55);
+  k.add(box(0.06, 0.86, 0.04, 0, 0.84, 0.11), CREAM);
+  k.add(box(1.08, 0.06, 0.04, 0, 0.9, 0.11), CREAM);
+  // A warm lamp-lit pane and a window box of flowers
+  k.prop(box(0.48, 0.36, 0.03, 0.27, 0.66, 0.1), GLOW, { glow: true });
+  k.add(rbox(1.3, 0.2, 0.3, 0.04, 0, 0.18, 0.2), WOOD);
+  for (let i = 0; i < 4; i += 1) posy(k, -0.45 + i * 0.3, 0.34, 0.22, i + 3, 0.1, 0.4);
+  return k;
+}
+
+/** A sooty brick chimney stack with a stone cope and a row of terracotta pots. */
+function chimneyStack(): Kit {
+  const k = new Kit();
+  k.add(box(2.4, 3.2, 1.1, 0, 1.6, 0), 0x8a4a38);
+  k.add(box(2.42, 0.22, 1.12, 0, 1.2, 0), 0x7a3f30);
+  k.add(rbox(2.7, 0.3, 1.35, 0.05, 0, 3.3, 0), STONE);
+  for (let i = 0; i < 3; i += 1) {
+    const x = -0.75 + i * 0.75;
+    k.add(lathe([[0.2, 0], [0.24, 0.1], [0.18, 0.5], [0.22, 0.62], [0.2, 0.7]], 6, x, 3.45, 0), 0xb8643c);
+  }
+  return k;
+}
+
 const BUILDERS: Record<FurnitureKind, () => Kit> = {
+  dormer,
+  chimneyStack,
   gasLamp: () => gasLamp(false),
   gasLampBaskets: () => gasLamp(true),
   treeOak: () => tree('oak'),
@@ -694,9 +743,24 @@ const INK: Partial<Record<FurnitureKind, number>> = {
   parkedBicycle: 0.012,
   streetSign: 0.018,
   bollard: 0.018,
+  dormer: 0.04,
+  chimneyStack: 0.05,
 };
 
 export const FURNITURE_KINDS = Object.keys(BUILDERS) as FurnitureKind[];
+
+/**
+ * The distant version of one kind: rounder parts with fewer facets, no flowers or small
+ * trims, and no ink hull (a line that thin is lost at that distance anyway).
+ */
+export function buildFurnitureGeometryFar(kind: FurnitureKind): THREE.BufferGeometry {
+  LOW = true;
+  try {
+    return BUILDERS[kind]().dropSmallParts(0.24).buildProp();
+  } finally {
+    LOW = false;
+  }
+}
 
 /** The finished geometry for one kind: vertex-coloured, with aProp and its ink hull. */
 export function buildFurnitureGeometry(kind: FurnitureKind): THREE.BufferGeometry {
@@ -737,4 +801,6 @@ export const FURNITURE_RADIUS: Record<FurnitureKind, number> = {
   streetSign: 0.6,
   parkedBicycle: 0.8,
   organGrinder: 0.7,
+  dormer: 1.0,
+  chimneyStack: 1.3,
 };

@@ -3,6 +3,7 @@ import type { Vec2 } from '../types/game';
 import type { AABB2D, CityLayout } from './cityData';
 import {
   buildFurnitureGeometry,
+  buildFurnitureGeometryFar,
   FURNITURE_RADIUS,
   type FurnitureKind,
 } from './streetFurnitureModels';
@@ -21,6 +22,8 @@ export interface FurniturePlacement {
   kind: FurnitureKind;
   x: number;
   z: number;
+  /** Height of the base above the ground (rooftop dormers and chimneys) */
+  y?: number;
   /** Rotation about Y; the model's front (+Z) turns to face this way. */
   ry: number;
   scale?: number;
@@ -337,6 +340,8 @@ export function planStreetFurniture({ layout, exclusions, fixed }: PlanInput): F
 
 /** Drawn out to this distance (m); small clutter fades out sooner. */
 const FAR: Partial<Record<FurnitureKind, number>> = {
+  chimneyStack: 260,
+  dormer: 200,
   treeOak: 260,
   treeLime: 260,
   treeBlossom: 220,
@@ -350,7 +355,9 @@ const FAR: Partial<Record<FurnitureKind, number>> = {
   horseTrough: 140,
   drinkingFountain: 140,
 };
-const NEAR_CLUTTER = 85;
+const NEAR_CLUTTER = 80;
+/** Full detail (flowers, small trims, ink outline) inside this distance; the cheaper model beyond. */
+const NEAR_DETAIL = 38;
 
 export function createFurnitureMaterial(): THREE.MeshLambertMaterial {
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -391,19 +398,21 @@ if ( aProp.y > 0.0 ) {
 
 export function createStreetFurniture(placements: readonly FurniturePlacement[]): StreetFurniture {
   const kinds = [...new Set(placements.map((p) => p.kind))];
-  const geos = new Map<FurnitureKind, THREE.BufferGeometry>();
+  // Each kind twice: the full model near the camera, a cheaper one further off
+  const geos = new Map<FurnitureKind, [THREE.BufferGeometry, THREE.BufferGeometry]>();
   let verts = 0;
   for (const k of kinds) {
-    const g = buildFurnitureGeometry(k);
-    geos.set(k, g);
-    verts += g.getAttribute('position').count;
+    const near = buildFurnitureGeometry(k);
+    const far = buildFurnitureGeometryFar(k);
+    geos.set(k, [near, far]);
+    verts += near.getAttribute('position').count + far.getAttribute('position').count;
   }
   const material = createFurnitureMaterial();
   const mesh = new THREE.BatchedMesh(Math.max(1, placements.length), Math.max(3, verts), 0, material);
   mesh.name = 'street_furniture';
   mesh.sortObjects = false; // opaque: sorting costs CPU and buys nothing
-  const geoIds = new Map<FurnitureKind, number>();
-  for (const [k, g] of geos) geoIds.set(k, mesh.addGeometry(g));
+  const geoIds = new Map<FurnitureKind, [number, number]>();
+  for (const [k, [near, far]] of geos) geoIds.set(k, [mesh.addGeometry(near), mesh.addGeometry(far)]);
 
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -413,20 +422,29 @@ export function createStreetFurniture(placements: readonly FurniturePlacement[])
   const colour = new THREE.Color();
   const ids: number[] = [];
   const cullDist: number[] = [];
+  const nearGeo: number[] = [];
+  const farGeo: number[] = [];
+  const isNear: boolean[] = [];
   const lamps: { x: number; z: number; y: number }[] = [];
   const kioskPositions: Vec2[] = [];
   for (const p of placements) {
-    const id = mesh.addInstance(geoIds.get(p.kind)!);
+    const id = mesh.addInstance(geoIds.get(p.kind)![1]);
     const sc = p.scale ?? 1;
-    m.compose(pos.set(p.x, 0, p.z), q.setFromAxisAngle(yAxis, p.ry), s.set(sc, sc, sc));
+    m.compose(pos.set(p.x, p.y ?? 0, p.z), q.setFromAxisAngle(yAxis, p.ry), s.set(sc, sc, sc));
     mesh.setMatrixAt(id, m);
     mesh.setColorAt(id, colour.set(p.tint ?? 0xffffff));
     ids.push(id);
     cullDist.push(FAR[p.kind] ?? NEAR_CLUTTER);
+    nearGeo.push(geoIds.get(p.kind)![0]);
+    farGeo.push(geoIds.get(p.kind)![1]);
+    isNear.push(false);
     if (p.kind === 'gasLamp' || p.kind === 'gasLampBaskets') lamps.push({ x: p.x, z: p.z, y: 3.92 });
     if (p.kind === 'kiosk') kioskPositions.push({ x: p.x, z: p.z });
   }
-  for (const g of geos.values()) g.dispose();
+  for (const [near, far] of geos.values()) {
+    near.dispose();
+    far.dispose();
+  }
 
   // Distance fade: re-check every few metres of camera travel
   const lastCam = new THREE.Vector3(Infinity, 0, 0);
@@ -445,6 +463,11 @@ export function createStreetFurniture(placements: readonly FurniturePlacement[])
         const d = Math.hypot(p.x - cameraPos.x, p.z - cameraPos.z);
         const show = d < cullDist[i];
         if (mesh.getVisibleAt(ids[i]) !== show) mesh.setVisibleAt(ids[i], show);
+        const near = d < NEAR_DETAIL;
+        if (show && near !== isNear[i]) {
+          mesh.setGeometryIdAt(ids[i], near ? nearGeo[i] : farGeo[i]);
+          isNear[i] = near;
+        }
       }
     },
     dispose() {

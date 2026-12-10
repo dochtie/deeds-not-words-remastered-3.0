@@ -292,6 +292,14 @@ function bootstrap(): void {
   let tabHidden = typeof document !== 'undefined' ? document.hidden : false;
   let lastDrawCalls = 0;
   let currentFps = 60;
+  // Teacher check on a classroom Chromebook: add ?fps to the address for a frame counter
+  const fpsOverlay = new URLSearchParams(window.location.search).has('fps') ? document.createElement('div') : null;
+  if (fpsOverlay) {
+    fpsOverlay.setAttribute('aria-hidden', 'true');
+    fpsOverlay.style.cssText =
+      'position:fixed;left:8px;top:8px;z-index:9999;padding:4px 8px;border-radius:6px;background:rgba(20,16,24,.75);color:#fff;font:600 13px/1.2 system-ui,sans-serif;pointer-events:none';
+    document.body.appendChild(fpsOverlay);
+  }
   let fpsFrameCount = 0;
   let fpsWindowStart = performance.now();
   let lastFrameTime = performance.now();
@@ -1325,6 +1333,9 @@ function bootstrap(): void {
       currentFps = Math.round(fpsFrameCount / fpsElapsed);
       fpsFrameCount = 0;
       fpsWindowStart = now;
+      if (fpsOverlay) {
+        fpsOverlay.textContent = `${currentFps} fps · ${lastDrawCalls} draws · ×${(renderer?.getPixelRatio() ?? 1).toFixed(2)}`;
+      }
     }
 
     // Always poll input every frame to drain edge flags cleanly even during modals

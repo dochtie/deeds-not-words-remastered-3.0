@@ -10,6 +10,14 @@ import {
 import { MINISTRY_WINDOWS, MISSIONS } from '../data/missions';
 import { POSTCARDS } from '../data/postcards';
 import { createStreetFurniture, planStreetFurniture, type FurniturePlacement } from './streetFurniture';
+import {
+  createHipRoofGeometry,
+  createMansardRoofGeometry,
+  planBlock,
+  roofMatrix,
+  type HouseUnit,
+  type KitStyle,
+} from './buildingKit';
 import type { ProceduralTextureSet } from './textures';
 import { PaintedTextures, paintedTileSize } from './paintedTextures';
 import {
@@ -803,8 +811,6 @@ export function buildEdwardianCity(
   }
 
   const unitBox = trackGeo(new THREE.BoxGeometry(1, 1, 1));
-  const unitRoof = trackGeo(new THREE.ConeGeometry(Math.SQRT1_2, 1, 4));
-  unitRoof.rotateY(Math.PI / 4);
   const unitShadow = trackGeo(new THREE.PlaneGeometry(1, 1));
   unitShadow.rotateX(-Math.PI / 2);
 
@@ -886,16 +892,97 @@ export function buildEdwardianCity(
     root.add(inst);
   }
 
-  // Honey sandstone with its door band, or pale sandstone with windows to the ground
-  addBuildingInstances(byStyle.sandstone, sandstoneMat, ['#fff8ec', '#f2e6cf', '#e9d8bc'], undefined, (_b, i) =>
-    i % 3 === 1 ? [1, FACADE_NONE] : [0, 0],
-  );
-  addBuildingInstances(byStyle.red_brick, redBrickMat, ['#ffffff', '#f2d9d4', '#e8cfc8']);
-  // A row of different shops under either sandstone
-  addBuildingInstances(byStyle.shopfront, shopfrontMat, ['#fffaf0', '#f4ebd9', '#ebe3d5'], undefined, (_b, i) => [
-    i % 2,
-    FACADE_CYCLE,
-  ]);
+  // --- 5b. The building kit: each ordinary block becomes a terrace of separate houses ---
+  // (buildingKit.ts). Collision still uses the block boxes in layout.buildings.
+  const kitRand = (() => {
+    let a = 0x1909;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  })();
+  const KIT_STYLES: Record<'sandstone' | 'red_brick' | 'shopfront', KitStyle> = {
+    // Honey sandstone with its door band, or pale sandstone with windows to the ground
+    sandstone: {
+      storeyH: 3.6,
+      facade: (r1, r2) => [r1 < 0.5 ? 0 : 1, r2 < 0.3 ? FACADE_NONE : 0],
+      tints: ['#fff8ec', '#f2e6cf', '#e9d8bc', '#f7e1cf', '#efeadb', '#f5dcc0'],
+      flat: true,
+      minW: 8,
+      maxW: 14,
+    },
+    red_brick: {
+      storeyH: 3.5,
+      facade: () => [0, 0],
+      tints: ['#ffffff', '#f2d9d4', '#e8cfc8', '#f6e2cf', '#dcc0b8', '#f0d0c0'],
+      flat: false,
+      minW: 9,
+      maxW: 15,
+    },
+    // One shop per house; the widest run a row of different shops
+    shopfront: {
+      storeyH: 3.6,
+      facade: (r1, r2, w) => [r1 < 0.5 ? 0 : 1, w > 12.5 ? FACADE_CYCLE : Math.floor(r2 * 3)],
+      tints: ['#fffaf0', '#f4ebd9', '#ebe3d5', '#f8e4da', '#eef1e2', '#f6e8c8'],
+      flat: true,
+      minW: 7,
+      maxW: 12,
+    },
+  };
+  const kitHouses: { house: HouseUnit; b: AABB2D }[] = [];
+  const kitRooftops: FurniturePlacement[] = [];
+  const kitChimneyTops: Vec3[] = [];
+  for (const style of ['sandstone', 'red_brick', 'shopfront'] as const) {
+    const mat = style === 'sandstone' ? sandstoneMat : style === 'red_brick' ? redBrickMat : shopfrontMat;
+    const items: { b: AABB2D; cx: number; cz: number; sx: number; sz: number; h: number; facade: [number, number]; tint: string }[] = [];
+    for (const b of byStyle[style]) {
+      const plan = planBlock(b, KIT_STYLES[style], kitRand);
+      kitRooftops.push(...plan.rooftops);
+      kitChimneyTops.push(...plan.chimneyTops);
+      if (plan.coreH > 0) {
+        items.push({
+          b,
+          cx: (b.minX + b.maxX) / 2,
+          cz: (b.minZ + b.maxZ) / 2,
+          sx: b.maxX - b.minX - 0.2,
+          sz: b.maxZ - b.minZ - 0.2,
+          h: plan.coreH,
+          facade: [0, FACADE_NONE],
+          tint: KIT_STYLES[style].tints[0],
+        });
+      }
+      for (const house of plan.houses) {
+        kitHouses.push({ house, b });
+        items.push({ b, cx: house.cx, cz: house.cz, sx: house.sx, sz: house.sz, h: house.h, facade: house.facade, tint: house.tint });
+      }
+    }
+    if (items.length === 0) continue;
+    // Own copy of the box: it carries this group's per-house facade choice
+    const geo = trackGeo(unitBox.clone());
+    const choice = new Float32Array(items.length * 2);
+    items.forEach((it, i) => choice.set(it.facade, i * 2));
+    geo.setAttribute('aFacade', new THREE.InstancedBufferAttribute(choice, 2));
+    const inst = new THREE.InstancedMesh(geo, mat, items.length);
+    inst.name = `houses_${style}`;
+    items.forEach((it, i) => {
+      dummy.position.set(it.cx, it.h / 2, it.cz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(it.sx, it.h, it.sz);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      // Painted walls carry their own colour: each house is washed a little differently
+      districtTint.set(DISTRICT_STONE_TINT[it.b.district] ?? '#ffffff').lerp(WHITE, 0.55);
+      tint.set(it.tint).lerp(WHITE, 0.35).multiply(districtTint);
+      inst.setColorAt(i, tint);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    root.add(inst);
+  }
+
   // For landmarks, use lower sculpted base footprints so bespoke spires/arches crown them cleanly
   const landmarkBases = byStyle.landmark.filter(
     (b) => b.landmarkId !== 'assembly_arch' && b.landmarkId !== 'princes_monument',
@@ -912,21 +999,44 @@ export function buildEdwardianCity(
     () => [0, FACADE_NONE],
   );
 
-  // Pitched slate roofs over non-landmark buildings
-  const nonLandmarks = [...byStyle.sandstone, ...byStyle.red_brick, ...byStyle.shopfront];
-  const roofInst = new THREE.InstancedMesh(unitRoof, slateRoofMat, nonLandmarks.length);
-  nonLandmarks.forEach((b, i) => {
-    const w = b.maxX - b.minX + 1.2;
-    const d = b.maxZ - b.minZ + 1.2;
-    const roofH = Math.min(5.5, Math.max(2.6, Math.min(w, d) * 0.14));
-    dummy.position.set((b.minX + b.maxX) / 2, b.height + roofH / 2, (b.minZ + b.maxZ) / 2);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(w, roofH, d);
-    dummy.updateMatrix();
-    roofInst.setMatrixAt(i, dummy.matrix);
-  });
-  roofInst.instanceMatrix.needsUpdate = true;
-  root.add(roofInst);
+  // Slate roofs (hipped and mansard), cornices and parapets for every house
+  const roofTints = ['#ffffff', '#e6edf6', '#f1e8e2', '#dfe9e0', '#ffffff', '#f3b89a', '#e9eef0'];
+  const roofMatrix4 = new THREE.Matrix4();
+  for (const kind of ['hip', 'mansard'] as const) {
+    const list = kitHouses.filter((k) => k.house.roof === kind);
+    if (list.length === 0) continue;
+    const geo = trackGeo(kind === 'hip' ? createHipRoofGeometry() : createMansardRoofGeometry());
+    const inst = new THREE.InstancedMesh(geo, slateRoofMat, list.length);
+    inst.name = `roofs_${kind}`;
+    list.forEach(({ house }, i) => {
+      inst.setMatrixAt(i, roofMatrix(house, roofMatrix4));
+      inst.setColorAt(i, tint.set(roofTints[Math.floor(kitRand() * roofTints.length) % roofTints.length]));
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    root.add(inst);
+  }
+  {
+    const corniceMat = trackMat(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+    const inst = new THREE.InstancedMesh(unitBox, corniceMat, Math.max(1, kitHouses.length));
+    inst.name = 'cornices';
+    kitHouses.forEach(({ house, b }, i) => {
+      const flat = house.roof === 'flat';
+      // A flat roof hides behind a deep parapet; pitched roofs sit on a stone cornice
+      const ch = flat ? 1.35 : 0.5;
+      const grow = flat ? 0.3 : 0.5;
+      dummy.position.set(house.cx, flat ? house.h + 0.5 : house.h - 0.05, house.cz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(house.sx + grow, ch, house.sz + grow);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      inst.setColorAt(i, tint.set(b.style === 'red_brick' ? '#dccaa6' : '#efe2c4'));
+    });
+    inst.count = kitHouses.length;
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    root.add(inst);
+  }
 
   // Ground ambient contact shadows under every building
   const contactShadowInst = new THREE.InstancedMesh(unitShadow, shadowMat, layout.buildings.length);
@@ -1340,7 +1450,7 @@ export function buildEdwardianCity(
     { x: -147, z: -116, r: 6 },
   ];
   const furniture = createStreetFurniture(
-    planStreetFurniture({ layout, exclusions: furnitureExclusions, fixed: fixedFurniture }),
+    [...planStreetFurniture({ layout, exclusions: furnitureExclusions, fixed: fixedFurniture }), ...kitRooftops],
   );
   root.add(furniture.mesh);
 
@@ -1373,7 +1483,7 @@ export function buildEdwardianCity(
   }
 
   const kioskPositions = furniture.kioskPositions;
-  const chimneyTops: Vec3[] = [];
+  const chimneyTops: Vec3[] = kitChimneyTops;
 
   // 8g. Living Edwardian Street Vignettes (Market Stalls, Princes Gardens Bandstand, Flowerbeds, Kiosks, Chimneys & Awnings — 1 merged draw call!)
   {
@@ -1462,35 +1572,18 @@ export function buildEdwardianCity(
     pushPropCyl(0.4, 4.9, 1.65, 8, bx, 4.65, bz, GREEN);
     pushPropCyl(0.18, 0.25, 0.8, 6, bx, 5.75, bz, FLOWER_B);
 
-    // 5. Edwardian Rooftop Chimney Stacks & Terracotta Pots (merged at +0 draw calls!)
-    const CHIMNEY_BRICK = 0x7b4536;
-    const CHIMNEY_POT = 0xa86042;
-    for (let i = 0; i < nonLandmarks.length; i += 1) {
-      const b = nonLandmarks[i];
-      const w = b.maxX - b.minX;
-      const d = b.maxZ - b.minZ;
-      const roofH = Math.min(5.5, Math.max(2.6, Math.min(w, d) * 0.14));
-      const baseY = b.height + roofH * 0.45;
-      const cx = (b.minX + b.maxX) / 2 + (i % 2 === 0 ? -w * 0.18 : w * 0.18);
-      const cz = (b.minZ + b.maxZ) / 2;
-      pushPropBox(2.4, 2.6, 1.5, cx, baseY + 1.1, cz, CHIMNEY_BRICK);
-      pushPropCyl(0.24, 0.3, 0.95, 6, cx - 0.55, baseY + 2.8, cz, CHIMNEY_POT);
-      pushPropCyl(0.24, 0.3, 0.95, 6, cx + 0.55, baseY + 2.8, cz, CHIMNEY_POT);
-      if (i % 2 === 0) {
-        chimneyTops.push({ x: cx - 0.55, y: baseY + 3.45, z: cz });
-      }
-    }
-
-    // 6. Ground-Floor Striped Edwardian Shopfront Awnings (+0 extra draw calls!)
-    const awningAccents = [CRIMSON, GREEN, PURPLE, 0x264b73];
-    for (let i = 0; i < byStyle.shopfront.length; i += 1) {
-      const b = byStyle.shopfront[i];
-      const cx = (b.minX + b.maxX) / 2;
-      const span = Math.min(26, b.maxX - b.minX - 6);
+    // 6. A striped awning over each shop (on the fronts that face north, as before)
+    const awningAccents = [CRIMSON, GREEN, PURPLE, 0x264b73, 0xc47a1e, 0x2f7a72];
+    kitHouses.forEach(({ house, b }, i) => {
+      if (b.style !== 'shopfront' || house.fz !== 1 || house.facade[1] === FACADE_NONE) return;
+      const frontZ = house.cz + house.sz / 2;
+      if (MINISTRY_WINDOWS.some((w) => Math.abs(w.panePos.z - frontZ) < 2 && Math.abs(w.panePos.x - house.cx) < house.sx / 2 + 3)) return;
+      const span = house.sx - 1.4;
+      if (span < 3) return;
       const accent = awningAccents[i % awningAccents.length];
-      pushPropBox(span, 0.28, 2.4, cx, 4.35, b.maxZ + 1.2, accent);
-      pushPropBox(span * 0.96, 0.18, 2.46, cx, 4.16, b.maxZ + 1.25, CREAM);
-    }
+      pushPropBox(span, 0.28, 2.4, house.cx, 4.35, frontZ + 1.2, accent);
+      pushPropBox(span * 0.96, 0.18, 2.46, house.cx, 4.16, frontZ + 1.25, CREAM);
+    });
 
     // 7. Empty Government / Ministry Shopfront Window Frames & Dark Interior Recesses (+0 draw calls!)
     const DARK_INTERIOR = 0x16141f;
