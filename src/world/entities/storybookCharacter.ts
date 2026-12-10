@@ -189,9 +189,25 @@ function ellipsoid(rx: number, ry: number, rz: number, x: number, y: number, z: 
   return g;
 }
 
+/**
+ * A shape spun about the Y axis from [radius, height] points.
+ *
+ * LatheGeometry only faces outwards when the profile runs anticlockwise in the
+ * (radius, height) plane, e.g. bottom to top up the outside. Profiles drawn the other
+ * way (a skirt from waist down to hem, a cape from collar down to edge) come out
+ * inside-out: the material draws front faces only, so the near side vanishes and the
+ * shape looks see-through. So the profile is turned round whenever it runs clockwise.
+ */
 function lathe(profile: [number, number][], segments: number, zScale = 1): THREE.BufferGeometry {
+  let area = 0;
+  for (let i = 0; i < profile.length; i += 1) {
+    const [r0, y0] = profile[i];
+    const [r1, y1] = profile[(i + 1) % profile.length];
+    area += r0 * y1 - r1 * y0;
+  }
+  const points = area < 0 ? [...profile].reverse() : profile;
   const g = new THREE.LatheGeometry(
-    profile.map(([r, y]) => new THREE.Vector2(r, y)),
+    points.map(([r, y]) => new THREE.Vector2(r, y)),
     segments,
   );
   g.scale(1, 1, zScale);
