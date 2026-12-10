@@ -1,47 +1,64 @@
 import { describe, expect, it } from 'vitest';
-import { decideJoin, HostAttemptLimiter, passwordsMatch } from './hostGate';
+import { decideJoin, HostAttemptLimiter, MAX_CLASS_GAMES, passwordsMatch } from './hostGate';
 
 describe('decideJoin', () => {
-  it('lets the teacher open a game with the right password', () => {
-    expect(decideJoin({ isHost: true, roomCode: 'VOTE', password: 'ok', runningRoomCode: null })).toEqual({
+  it('allows three class games at once', () => {
+    expect(MAX_CLASS_GAMES).toBe(3);
+  });
+
+  it('lets a teacher open a new game with the right password', () => {
+    expect(decideJoin({ isHost: true, roomCode: 'VOTE', password: 'ok', runningRoomCodes: [] })).toEqual({
       kind: 'host',
-      endRunningGame: false,
+      newGame: true,
     });
   });
 
-  it('ends the running game when the teacher opens a different code', () => {
-    expect(decideJoin({ isHost: true, roomCode: 'MARC', password: 'ok', runningRoomCode: 'VOTE' })).toEqual({
+  it('starts a second and third game alongside the first', () => {
+    expect(decideJoin({ isHost: true, roomCode: 'MARC', password: 'ok', runningRoomCodes: ['VOTE'] })).toEqual({
       kind: 'host',
-      endRunningGame: true,
+      newGame: true,
     });
+    expect(
+      decideJoin({ isHost: true, roomCode: 'BANR', password: 'ok', runningRoomCodes: ['VOTE', 'MARC'] }),
+    ).toEqual({ kind: 'host', newGame: true });
   });
 
-  it('keeps the running game when the teacher reopens the same code', () => {
-    expect(decideJoin({ isHost: true, roomCode: 'VOTE', password: 'ok', runningRoomCode: 'VOTE' })).toEqual({
-      kind: 'host',
-      endRunningGame: false,
+  it('refuses a fourth game and names the running codes', () => {
+    const d = decideJoin({
+      isHost: true,
+      roomCode: 'SASH',
+      password: 'ok',
+      runningRoomCodes: ['VOTE', 'MARC', 'BANR'],
     });
+    expect(d.kind).toBe('reject');
+    expect(d.kind === 'reject' && d.message).toContain('VOTE, MARC, BANR');
+  });
+
+  it('lets a teacher rejoin a running code even when all slots are full', () => {
+    expect(
+      decideJoin({ isHost: true, roomCode: 'MARC', password: 'ok', runningRoomCodes: ['VOTE', 'MARC', 'BANR'] }),
+    ).toEqual({ kind: 'host', newGame: false });
   });
 
   it.each(['wrong', 'not_configured', 'locked'] as const)('refuses a host whose password check is %s', (password) => {
-    const d = decideJoin({ isHost: true, roomCode: 'VOTE', password, runningRoomCode: 'VOTE' });
+    const d = decideJoin({ isHost: true, roomCode: 'VOTE', password, runningRoomCodes: ['VOTE'] });
     expect(d.kind).toBe('reject');
   });
 
   it('refuses pupils when no game is running', () => {
-    const d = decideJoin({ isHost: false, roomCode: 'VOTE', password: 'wrong', runningRoomCode: null });
+    const d = decideJoin({ isHost: false, roomCode: 'VOTE', password: 'wrong', runningRoomCodes: [] });
     expect(d.kind).toBe('reject');
   });
 
   it('refuses pupils with a code that is not running', () => {
-    const d = decideJoin({ isHost: false, roomCode: 'ABCD', password: 'wrong', runningRoomCode: 'VOTE' });
+    const d = decideJoin({ isHost: false, roomCode: 'ABCD', password: 'wrong', runningRoomCodes: ['VOTE', 'MARC'] });
     expect(d).toEqual({ kind: 'reject', message: 'Room ABCD is not running. Check the Room Code on the whiteboard.' });
   });
 
-  it('lets pupils join the running code without a password', () => {
-    expect(decideJoin({ isHost: false, roomCode: 'VOTE', password: 'wrong', runningRoomCode: 'VOTE' })).toEqual({
-      kind: 'pupil',
-    });
+  it('lets pupils join any running code without a password', () => {
+    expect(
+      decideJoin({ isHost: false, roomCode: 'MARC', password: 'wrong', runningRoomCodes: ['VOTE', 'MARC'] }),
+    ).toEqual({ kind: 'pupil' });
   });
 });
 

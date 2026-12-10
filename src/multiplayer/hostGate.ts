@@ -1,20 +1,26 @@
 /**
  * Who may join the live classroom server (the relay Worker in worker/src/index.ts).
  *
- * The relay runs ONE class game at a time:
- * - Only the teacher, with the host password, can open (host) a game.
- *   Opening a game with a new Room Code ends any game already running.
- *   Re-opening the same code (a refreshed whiteboard) keeps the game and its pupils.
- * - Pupils can only join the Room Code that is running right now.
+ * The relay runs up to MAX_CLASS_GAMES class games at once, each with its own Room Code:
+ * - Only a teacher, with the host password, can open (host) a game.
+ *   Reopening a code that is running (a refreshed whiteboard) rejoins that game.
+ *   A new code starts a new game while there is a free slot.
+ * - A game ends when its teacher has been gone for HOST_GRACE_MS, which frees its slot.
+ * - Pupils can only join a Room Code that is running.
  *
  * Local Practice / Multi-Tab mode never reaches the relay, so it needs no password.
  */
+
+export const MAX_CLASS_GAMES = 3;
+
+/** How long a game waits for its teacher to come back before it ends. */
+export const HOST_GRACE_MS = 60_000;
 
 export type HostPasswordCheck = 'ok' | 'wrong' | 'not_configured' | 'locked';
 
 export type JoinDecision =
   | { kind: 'reject'; message: string }
-  | { kind: 'host'; endRunningGame: boolean }
+  | { kind: 'host'; newGame: boolean }
   | { kind: 'pupil' };
 
 export function decideJoin(params: {
@@ -22,10 +28,13 @@ export function decideJoin(params: {
   roomCode: string;
   /** Only consulted when isHost is true. */
   password: HostPasswordCheck;
-  /** Room Code of the game running now, or null when none is. */
-  runningRoomCode: string | null;
+  /** Room Codes of the games running now. */
+  runningRoomCodes: readonly string[];
+  maxGames?: number;
 }): JoinDecision {
-  const { isHost, roomCode, password, runningRoomCode } = params;
+  const { isHost, roomCode, password, runningRoomCodes } = params;
+  const maxGames = params.maxGames ?? MAX_CLASS_GAMES;
+  const running = runningRoomCodes.includes(roomCode);
 
   if (isHost) {
     switch (password) {
@@ -42,20 +51,24 @@ export function decideJoin(params: {
       case 'wrong':
         return { kind: 'reject', message: 'Wrong teacher password.' };
       case 'ok':
-        return {
-          kind: 'host',
-          endRunningGame: runningRoomCode !== null && runningRoomCode !== roomCode,
-        };
+        if (running) return { kind: 'host', newGame: false };
+        if (runningRoomCodes.length >= maxGames) {
+          return {
+            kind: 'reject',
+            message: `All ${maxGames} class games are in use (${runningRoomCodes.join(', ')}). Rejoin one of those codes, or wait for a teacher to exit: a game closes a minute after its teacher leaves.`,
+          };
+        }
+        return { kind: 'host', newGame: true };
     }
   }
 
-  if (runningRoomCode === null) {
+  if (runningRoomCodes.length === 0) {
     return {
       kind: 'reject',
       message: 'No class game is running right now. Wait for your teacher to open the Host Whiteboard.',
     };
   }
-  if (roomCode !== runningRoomCode) {
+  if (!running) {
     return {
       kind: 'reject',
       message: `Room ${roomCode} is not running. Check the Room Code on the whiteboard.`,

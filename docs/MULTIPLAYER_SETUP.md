@@ -15,16 +15,18 @@ Open the game at **https://beta.mrwilliams.co.uk/**, click **Classroom Multiplay
 
 The live server is built in. It runs over standard `wss://` on port 443, which passes virtually all UK school Wi-Fi filters.
 
-**One class game at a time, and only the teacher can host:**
+**Up to 3 class games at once, and only teachers can host:**
 - Hosting a live game needs the teacher password. The server checks it; the game remembers it on the teacher's computer after the first time.
-- Pupils can only join the Room Code that is running. With no game running, they are told to wait for their teacher.
-- Opening the Host Whiteboard with a **new** Room Code ends the game that was running (its pupils are told to ask for the new code). Reopening the **same** code, after a refresh for example, keeps the game and its pupils.
-- **Local Practice & Multi-Tab** mode needs no password: it only runs inside one browser, so it cannot affect the class game.
+- Each game has its own Room Code, pupils and mini-games: up to **3** run side by side (for example three classes, or one class split into three groups). A 4th is refused, and the message lists the codes in use.
+- Reopening a code that is running (after a refresh, or on a second screen) rejoins that game, even when all 3 are in use.
+- Pupils can only join a Room Code that is running. With no game running, they are told to wait for their teacher.
+- When a teacher exits the Host Whiteboard (or their computer drops off), their game waits **1 minute** for them to come back, then closes: its pupils are told the game has ended, and the slot is free again.
+- **Local Practice & Multi-Tab** mode needs no password: it only runs inside one browser, so it cannot affect the class games.
 
 | Piece | Where it runs | How it updates |
 |---|---|---|
 | The game | Cloudflare Pages project `deeds-not-words-3` (beta.mrwilliams.co.uk) | Automatically on every push to `main`. Other branches get preview links. |
-| Multiplayer relay | Cloudflare Worker `dnw-multiplayer` (`worker/wrangler.jsonc`), routed at `beta.mrwilliams.co.uk/ws`, one Durable Object for the class game | Automatically, by the same Pages build (`scripts/cloudflare-pages-build.sh`), so it always matches the game. |
+| Multiplayer relay | Cloudflare Worker `dnw-multiplayer` (`worker/wrangler.jsonc`), routed at `beta.mrwilliams.co.uk/ws`, one Durable Object for all the class games | Automatically, by the same Pages build (`scripts/cloudflare-pages-build.sh`), so it always matches the game. |
 
 Production builds get the relay address from `.env.production` (`VITE_MP_SERVER_URL=wss://beta.mrwilliams.co.uk`), so the game and every preview link connect to it without anyone pasting anything.
 
