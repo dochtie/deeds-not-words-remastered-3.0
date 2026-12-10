@@ -1,0 +1,27 @@
+// One Cloudflare Worker serves the whole game AND the classroom multiplayer relay:
+//   https://beta.mrwilliams.co.uk/      → the built game (./dist, static assets)
+//   wss://beta.mrwilliams.co.uk/ws      → multiplayer rooms (Durable Object per room code)
+// Because the relay lives on the same address as the game, the lobby connects to it
+// automatically: nobody has to paste a Worker URL any more.
+//
+// Cloudflare Workers Builds runs `npm run build` then `npx wrangler deploy` on every push to main.
+// To deploy by hand: npm run deploy
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "deeds-not-words-3",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "preview_urls": true,
+  "routes": [{ "pattern": "beta.mrwilliams.co.uk", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/ws", "/health"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "CLASSROOM_ROOMS", "class_name": "ClassroomRoomDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ClassroomRoomDO"] }],
+  "observability": { "enabled": true }
+}

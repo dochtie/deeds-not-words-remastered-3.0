@@ -7,6 +7,8 @@ import {
 
 interface Env {
   CLASSROOM_ROOMS: DurableObjectNamespace;
+  /** The built game (./dist), served by Workers Static Assets. */
+  ASSETS: Fetcher;
 }
 
 interface AttachedClient {
@@ -29,7 +31,7 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    if (url.pathname === '/health' || url.pathname === '/') {
+    if (url.pathname === '/health') {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -59,7 +61,8 @@ export default {
       return stub.fetch(request);
     }
 
-    return new Response('Not found', { status: 404, headers: CORS_HEADERS });
+    // Everything else is the game itself.
+    return env.ASSETS.fetch(request);
   },
 };
 

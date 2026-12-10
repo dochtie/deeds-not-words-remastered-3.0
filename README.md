@@ -1,7 +1,7 @@
 # DEEDS NOT WORDS: 1909
 ### An Edwardian Open-World Social Justice Game for Primary 7 (Scotland / CfE Second Level)
 
-**Play live on GitHub Pages:** [https://dochtie.github.io/deeds-not-words-1909/](https://dochtie.github.io/deeds-not-words-1909/)
+**Play live (Remastered 3.0 beta, with Classroom Multiplayer built in):** [https://beta.mrwilliams.co.uk/](https://beta.mrwilliams.co.uk/)
 
 *Deeds Not Words: 1909* is a GTA III-inspired, low-poly 3D open-world browser game built for school Chromebooks. Set in a 6-district Edwardian city blending 1909 Edinburgh and 1911 London, pupils explore the real historical debate between peaceful **Suffragists (NUWSS)** and militant **Suffragettes (WSPU)**—culminating in a playable 30+ marcher **Grand Protest March** to Parliament Square.
 

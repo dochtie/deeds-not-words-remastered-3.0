@@ -10,24 +10,16 @@
 
 ---
 
-## 2. Go Live for 30 School Chromebooks (Cloudflare Workers — 2 Minutes)
-Because standard `wss://` over port 443 runs over HTTPS, Cloudflare Workers + Durable Objects passes virtually all UK school Wi-Fi filters and easily fits in Cloudflare's free/low-cost tier for a P7 class.
+## 2. Go Live for 30 School Chromebooks (built in — nothing to paste)
+Open the game at **https://beta.mrwilliams.co.uk/**, click **Classroom Multiplayer**, then **Open Host Whiteboard**. Pupils open the same address and type the 4-letter Room Code (or click the **Copy Join Link** you share in Google Classroom).
 
-```bash
-cd worker
-npm install
-npx wrangler login
-npm run deploy
-```
+The live server is part of the game itself: one Cloudflare Worker (`deeds-not-words-3`, configured in `wrangler.jsonc`) serves the game and the multiplayer relay at `wss://beta.mrwilliams.co.uk/ws`, with one Durable Object per room code. The lobby connects to its own address automatically, so there is no Worker URL to deploy or paste. It runs over standard `wss://` on port 443, which passes virtually all UK school Wi-Fi filters.
 
-Wrangler will print your live URL, for example:
-```text
-https://dnw-multiplayer.<your-subdomain>.workers.dev
-```
+**How it deploys:** Cloudflare Workers Builds is connected to this repository. Every push to `main` runs `npm run build` and `npx wrangler deploy`, which updates the game and the relay together. To deploy by hand: `npx wrangler login`, then `npm run deploy`.
 
-### Connecting the Game Automatically
-- **Option A (No rebuild needed)**: Paste `wss://dnw-multiplayer.<your-subdomain>.workers.dev` once into the **Live Classroom Server** box inside the Classroom Multiplayer Lobby. When you click **Copy Join Link** on the Host Whiteboard, the join link automatically includes both `?room=XXXX&server=...` so pupils just click the Google Classroom link and jump straight in!
-- **Option B (Bake into the live build)**: Set `VITE_MP_SERVER_URL=wss://dnw-multiplayer.<your-subdomain>.workers.dev` in your Cloudflare Pages / GitHub Pages build environment variables so every pupil connects automatically with just the 4-letter Room Code.
+**Run it locally:** `npm run dev:worker` builds the game and serves it with the relay at `http://localhost:8787`. (`npm run dev` is the plain Vite dev server with no relay: use Local Practice there.)
+
+**Using a different relay:** type its address into the **Live Classroom Server** box, add `?server=wss://…` to the link, or build with `VITE_MP_SERVER_URL=wss://…`. Clear the box to go back to the built-in server.
 
 ---
 

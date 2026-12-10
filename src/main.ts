@@ -77,6 +77,7 @@ import {
 import {
   MultiplayerClient,
   getSavedServerUrl,
+  isDefaultServerUrl,
   type MpConnectOptions,
 } from './multiplayer/client';
 import { RemotePlayerRenderer } from './multiplayer/remotePlayers';
@@ -1203,7 +1204,7 @@ function bootstrap(): void {
       const url = new URL(window.location.href);
       url.searchParams.set('room', mpClient.getRoomCode());
       const srv = getSavedServerUrl();
-      if (mpClient.getTransport() === 'ws' && srv) {
+      if (mpClient.getTransport() === 'ws' && srv && !isDefaultServerUrl(srv)) {
         url.searchParams.set('server', srv);
       } else {
         url.searchParams.delete('server');
