@@ -22,6 +22,8 @@ export interface MpConnectOptions {
   roomCode: string;
   name: string;
   isHost: boolean;
+  /** Teacher password, sent only when hosting on the live server. */
+  hostPassword?: string;
   outfitStyle: OutfitStyle;
   sashColor: SashColor;
 }
@@ -43,6 +45,28 @@ export interface MpClientCallbacks {
 }
 
 const SERVER_URL_STORAGE_KEY = 'dnw_mp_server_url';
+const HOST_PASSWORD_STORAGE_KEY = 'dnw_mp_host_password';
+
+/** The teacher password remembered on this device (the teacher's own computer). */
+export function getSavedHostPassword(): string {
+  try {
+    return typeof localStorage !== 'undefined'
+      ? (localStorage.getItem(HOST_PASSWORD_STORAGE_KEY) ?? '')
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveHostPassword(password: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (password) localStorage.setItem(HOST_PASSWORD_STORAGE_KEY, password);
+    else localStorage.removeItem(HOST_PASSWORD_STORAGE_KEY);
+  } catch {
+    // Ignore storage issues
+  }
+}
 
 /**
  * The live server the game uses when nobody has typed one in.
@@ -380,6 +404,7 @@ export class MultiplayerClient {
         roomCode: code,
         name: opts.name,
         isHost: opts.isHost,
+        ...(opts.isHost && opts.hostPassword ? { hostPassword: opts.hostPassword } : {}),
         outfitStyle: opts.outfitStyle,
         sashColor: opts.sashColor,
       };

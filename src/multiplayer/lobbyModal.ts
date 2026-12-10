@@ -6,7 +6,9 @@ import {
 } from './protocol';
 import {
   getDefaultServerUrl,
+  getSavedHostPassword,
   getSavedServerUrl,
+  saveHostPassword,
   saveServerUrl,
   type MpConnectOptions,
   type MpTransportKind,
@@ -169,7 +171,19 @@ export class MultiplayerLobbyModal {
     hostBtn.type = 'button';
     hostBtn.dataset.testid = 'btn-mp-host';
 
-    hostCard.append(hostCodeField, hostBtn);
+    // Live server only: pupils cannot open a class game without the teacher password.
+    const hostPasswordField = el('label', 'dnw-mp-field');
+    hostPasswordField.appendChild(el('span', undefined, 'Teacher Password'));
+    const hostPasswordInput = document.createElement('input');
+    hostPasswordInput.type = 'password';
+    hostPasswordInput.className = 'dnw-name-input';
+    hostPasswordInput.autocomplete = 'current-password';
+    hostPasswordInput.placeholder = 'Only the teacher can host';
+    hostPasswordInput.value = getSavedHostPassword();
+    hostPasswordInput.dataset.testid = 'mp-host-password';
+    hostPasswordField.appendChild(hostPasswordInput);
+
+    hostCard.append(hostCodeField, hostPasswordField, hostBtn);
     cols.append(joinCard, hostCard);
 
     // --- CONNECTION FOOTER (Live WebSocket Server vs Local Multi-Tab / Practice Bots) ---
@@ -212,6 +226,7 @@ export class MultiplayerLobbyModal {
       wsTab.classList.toggle('is-active', transport === 'ws');
       localTab.classList.toggle('is-active', transport === 'local');
       serverRow.hidden = transport !== 'ws';
+      hostPasswordField.hidden = transport !== 'ws';
     };
     wsTab.addEventListener('click', () => {
       transport = 'ws';
@@ -251,8 +266,15 @@ export class MultiplayerLobbyModal {
     hostBtn.addEventListener('click', () => {
       const code = normalizeRoomCode(hostCodeInput.value) || generateRoomCode(4);
       hostCodeInput.value = code;
+      const hostPassword = hostPasswordInput.value;
       if (transport === 'ws') {
+        if (!hostPassword) {
+          this.showStatus('Enter the teacher password to host a live class game.');
+          hostPasswordInput.focus();
+          return;
+        }
         saveServerUrl(serverInput.value);
+        saveHostPassword(hostPassword);
       }
       this.showStatus(`Opening Host Whiteboard for room ${code}…`);
       this.callbacks.onConnect({
@@ -261,6 +283,7 @@ export class MultiplayerLobbyModal {
         roomCode: code,
         name: 'Teacher Host',
         isHost: true,
+        hostPassword: transport === 'ws' ? hostPassword : undefined,
         outfitStyle: params.customization.outfitStyle,
         sashColor: params.customization.sashColor,
       });

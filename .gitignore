@@ -10,3 +10,4 @@ e2e/screenshots/
 .agents/
 display-preview/
 .wrangler/
+.dev.vars
