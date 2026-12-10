@@ -1,5 +1,34 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { IndoorSceneId, Vec2 } from '../types/game';
+import { PaintedTextures, paintedTileSize, type PaintedName } from './paintedTextures';
+import { CharacterCrowd } from './entities/storybookCharacter';
+import { mpLook, SPEAKER_LOOK } from './entities/characterLooks';
+
+/** A seated or standing person in the Commons Chamber. */
+interface ChamberFigure {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  seated: boolean;
+}
+
+const _figMatrix = new THREE.Matrix4();
+const _figQuat = new THREE.Quaternion();
+const _figPos = new THREE.Vector3();
+const _figScale = new THREE.Vector3(1, 1, 1);
+const _yAxis = new THREE.Vector3(0, 1, 0);
+
+/** One painted surface rectangle inside a room. facing is the way its front looks. */
+interface PaintedQuad {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  h: number;
+  facing: 'up' | '+x' | '-x' | '+z' | '-z';
+}
 
 export interface IndoorHotspot {
   readonly id: 'primary_game' | 'williams_article' | 'exit_door';
@@ -290,10 +319,18 @@ export class IndoorSceneManager {
   private readonly sharedMat: THREE.MeshLambertMaterial;
   private readonly ringMat: THREE.MeshBasicMaterial;
   private readonly exitRingMat: THREE.MeshBasicMaterial;
-  private readonly animatedParts: { obj: THREE.Object3D; kind: 'mp' | 'roller' | 'ring' }[] = [];
+  private readonly animatedParts: { obj: THREE.Object3D; kind: 'roller' | 'ring' }[] = [];
+  /** The Members, Mr Speaker and the Member at the Dispatch Box (one draw call + outline). */
+  private chamberCrowd: CharacterCrowd | null = null;
+  private readonly chamberFigures: ChamberFigure[] = [];
   private animTime = 0;
+  private readonly paintedMats = new Map<PaintedName, THREE.MeshLambertMaterial>();
 
-  constructor() {
+  /**
+   * painted: the remaster's painted texture set. Rooms are built on first entry, so their
+   * floor, wall and carpet pictures only load when a player first goes inside.
+   */
+  constructor(private readonly painted: PaintedTextures | null = null) {
     this.root = new THREE.Group();
     this.root.name = 'edwardian_interiors_root';
     this.root.visible = false;
@@ -382,18 +419,82 @@ export class IndoorSceneManager {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
     this.animTime += safeDt;
 
+    if (this.activeId === 'parliament') this.poseChamber();
+
     for (let i = 0; i < this.animatedParts.length; i += 1) {
       const item = this.animatedParts[i];
       if (!item.obj.parent?.visible) continue;
-      if (item.kind === 'mp') {
-        item.obj.rotation.y = Math.sin(this.animTime * 2.4) * 0.25;
-        item.obj.position.y = Math.abs(Math.sin(this.animTime * 4.2)) * 0.08;
-      } else if (item.kind === 'roller') {
+      if (item.kind === 'roller') {
         item.obj.rotation.x += safeDt * 3.2;
       } else if (item.kind === 'ring') {
         const s = 1 + 0.08 * Math.sin(this.animTime * 3.8);
         item.obj.scale.set(s, s, 1);
       }
+    }
+  }
+
+  /** Poses the Chamber's people: seated Members listen, the Member at the Dispatch Box orates. */
+  private poseChamber(): void {
+    const crowd = this.chamberCrowd;
+    if (!crowd) return;
+    const t = this.animTime;
+    crowd.begin();
+    this.chamberFigures.forEach((f, i) => {
+      const orator = i === this.chamberFigures.length - 1;
+      const sway = orator ? Math.sin(t * 2.4) * 0.25 : 0;
+      const bob = orator ? Math.abs(Math.sin(t * 4.2)) * 0.05 : 0;
+      _figQuat.setFromAxisAngle(_yAxis, f.heading + sway);
+      _figMatrix.compose(_figPos.set(f.x, f.y + bob, f.z), _figQuat, _figScale);
+      if (f.seated) {
+        // Thighs forward, arms resting on the lap; a few nod along
+        const nod = Math.sin(t * 1.3 + i * 1.7) > 0.85 ? 0.25 : 0;
+        crowd.push(i, _figMatrix, -1.2, -1.15, -0.75, -0.7, 0.05, -0.05, nod * Math.sin(t * 6));
+      } else {
+        // Waving a paper at the House
+        const wave = Math.sin(t * 3.1);
+        crowd.push(i, _figMatrix, 0.05, -0.05, -0.35, -1.9 + wave * 0.45, 0.08, -0.25 - wave * 0.15, Math.sin(t * 1.7) * 0.4);
+      }
+    });
+    crowd.end();
+  }
+
+  /**
+   * Lays painted textures over a room's floor and walls at true size (one mesh per texture).
+   * Quads sit a few millimetres in front of the coloured shell, which stays as the fallback
+   * colour and gives the walls their thickness.
+   */
+  private addPaintedSurfaces(parent: THREE.Group, surfaces: Partial<Record<PaintedName, PaintedQuad[]>>): void {
+    if (!this.painted) return;
+    for (const [name, quads] of Object.entries(surfaces) as [PaintedName, PaintedQuad[]][]) {
+      if (!quads?.length) continue;
+      const [tw, th] = paintedTileSize(name);
+      const geos = quads.map((q) => {
+        const geo = new THREE.PlaneGeometry(q.w, q.h);
+        const uv = geo.getAttribute('uv');
+        // Walls start their pattern at the floor; floors line up across the room
+        const u0 = q.facing === 'up' ? (q.x - q.w / 2) / tw : 0;
+        const v0 = q.facing === 'up' ? (-q.z - q.h / 2) / th : (q.y - q.h / 2) / th;
+        for (let i = 0; i < uv.count; i += 1) {
+          uv.setXY(i, u0 + (uv.getX(i) * q.w) / tw, v0 + (uv.getY(i) * q.h) / th);
+        }
+        if (q.facing === 'up') geo.rotateX(-Math.PI / 2);
+        else if (q.facing === '-z') geo.rotateY(Math.PI);
+        else if (q.facing === '+x') geo.rotateY(Math.PI / 2);
+        else if (q.facing === '-x') geo.rotateY(-Math.PI / 2);
+        geo.translate(q.x, q.y, q.z);
+        return geo;
+      });
+      let mat = this.paintedMats.get(name);
+      if (!mat) {
+        mat = new THREE.MeshLambertMaterial({ map: this.painted.get(name) });
+        // The painted ashlar averages a strong yellow: bring it back to cool grey stone
+        if (name === 'ashlar_plain') mat.color.setRGB(0.8, 0.92, 1.75);
+        this.paintedMats.set(name, mat);
+      }
+      const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
+      mesh.name = `interior_${name}`;
+      geos.forEach((g) => g.dispose());
+      parent.add(mesh);
     }
   }
 
@@ -420,9 +521,6 @@ export class IndoorSceneManager {
     const GOLD = 0xe0b243;
     const GLASS = 0xf4cf76;
     const STONE = 0xbda886;
-    const SUIT = 0x1f2430;
-    const SKIN = 0xf1c29b;
-    const WHITE = 0xf8f4e6;
 
     const parts: { geo: THREE.BufferGeometry; color: number }[] = [
       // Polished oak floor + central crimson carpet aisle + stone border
@@ -454,9 +552,6 @@ export class IndoorSceneManager {
       boxPart(2.2, 5.2, 1.5, 0, 2.8, -8.7, DARK_OAK),
       boxPart(2.5, 0.55, 2.1, 0, 5.6, -8.5, GOLD),
       boxPart(1.6, 1.8, 0.9, 0, 1.5, -8.2, COMMONS_GREEN),
-      // Speaker seated inside chair
-      boxPart(0.62, 0.85, 0.42, 0, 1.65, -8.1, SUIT),
-      boxPart(0.42, 0.42, 0.42, 0, 2.35, -8.1, WHITE), // Speaker's wig!
 
       // Table of the House, Twin Brass Dispatch Boxes & Golden Mace (z = -4.8)
       boxPart(3.8, 1.05, 4.6, 0, 0.52, -4.8, DARK_OAK),
@@ -484,12 +579,17 @@ export class IndoorSceneManager {
         parts.push(boxPart(1.1, 0.26, 11.6, bx - side * 0.12, by + 0.32, -3.5, COMMONS_GREEN));
         parts.push(boxPart(0.28, 0.85, 11.6, bx + side * 0.52, by + 0.65, -3.5, COMMONS_GREEN));
       }
-      // Seated listening MPs along benches
-      for (let m = 0; m < 4; m += 1) {
-        const mz = -7.6 + m * 2.7;
-        const mx = side * 4.3;
-        parts.push(boxPart(0.55, 0.78, 0.42, mx, 1.12, mz, SUIT));
-        parts.push(boxPart(0.36, 0.36, 0.36, mx, 1.72, mz, SKIN));
+      // Seated Members along the front two benches, facing across the floor
+      for (let tier = 0; tier < 2; tier += 1) {
+        for (let m = 0; m < 4; m += 1) {
+          this.chamberFigures.push({
+            x: side * (4.45 + tier * 2.1),
+            y: 0.0 + tier * 0.62,
+            z: -7.9 + m * 2.7 + tier * 1.3,
+            heading: side < 0 ? Math.PI / 2 : -Math.PI / 2,
+            seated: true,
+          });
+        }
       }
     }
 
@@ -505,20 +605,33 @@ export class IndoorSceneManager {
 
     g.add(new THREE.Mesh(mergeColoredParts(parts), this.sharedMat));
 
-    // Animated Cabinet MP standing at the Dispatch Box!
-    const mpGeo = mergeColoredParts([
-      boxPart(0.58, 0.92, 0.38, 0, 1.1, 0, SUIT),
-      boxPart(0.46, 0.65, 0.32, 0, 0.35, 0, 0x161820),
-      boxPart(0.38, 0.38, 0.38, 0, 1.82, 0, SKIN),
-      boxPart(0.42, 0.16, 0.42, 0, 2.04, 0, 0x555555),
-      boxPart(0.22, 0.24, 0.12, 0, 1.48, 0.21, WHITE), // Shirt collar & tie
-      boxPart(0.18, 0.62, 0.18, -0.4, 1.35, 0.15, SUIT),
-      boxPart(0.18, 0.62, 0.18, 0.4, 1.35, 0.15, SUIT),
-    ]);
-    const mpMesh = new THREE.Mesh(mpGeo, this.sharedMat);
-    mpMesh.position.set(-2.35, 0, -4.6);
-    g.add(mpMesh);
-    this.animatedParts.push({ obj: mpMesh, kind: 'mp' });
+    // Painted oak boards, the red aisle carpet, oak panelling below and stone above
+    this.addPaintedSurfaces(g, {
+      floorboards: [{ x: 0, y: 0.004, z: 0, w: 22.4, h: 20.2, facing: 'up' }],
+      carpet_red: [{ x: 0, y: 0.048, z: -0.5, w: 5.4, h: 17, facing: 'up' }],
+      wood_panelling: [
+        { x: 0, y: 2.75, z: -10.19, w: 22.4, h: 5.5, facing: '+z' },
+        { x: 0, y: 2.75, z: 9.89, w: 22.4, h: 5.5, facing: '-z' },
+        { x: -11.19, y: 2.75, z: 0, w: 20.4, h: 5.5, facing: '+x' },
+        { x: 11.19, y: 2.75, z: 0, w: 20.4, h: 5.5, facing: '-x' },
+      ],
+      ashlar_plain: [
+        { x: 0, y: 8.25, z: -10.19, w: 22.4, h: 5.5, facing: '+z' },
+        { x: -11.19, y: 8.25, z: 0, w: 20.4, h: 5.5, facing: '+x' },
+        { x: 11.19, y: 8.25, z: 0, w: 20.4, h: 5.5, facing: '-x' },
+      ],
+    });
+
+    // Mr Speaker in his chair, and the Member at the Dispatch Box (always last: he orates)
+    this.chamberFigures.push({ x: 0, y: 0.42, z: -7.7, heading: 0, seated: true });
+    this.chamberFigures.push({ x: -2.35, y: 0, z: -4.6, heading: 0.9, seated: false });
+    let seed = 1909;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const crowd = new CharacterCrowd(this.chamberFigures.length, { name: 'interior_chamber_people', outlineThickness: 0.02 });
+    this.chamberFigures.forEach((_, i) => crowd.setLook(i, i === this.chamberFigures.length - 2 ? SPEAKER_LOOK : mpLook(rand)));
+    g.add(crowd.mesh);
+    this.chamberCrowd = crowd;
+    this.poseChamber();
 
     this.addFloorRing(g, INDOOR_ROOMS.parliament.hotspots[0].pos, false);
     this.addFloorRing(g, INDOOR_ROOMS.parliament.hotspots[1].pos, true);
@@ -592,6 +705,17 @@ export class IndoorSceneManager {
 
     g.add(new THREE.Mesh(mergeColoredParts(parts), this.sharedMat));
 
+    // Painted flagstones and old cellar brick
+    this.addPaintedSurfaces(g, {
+      flagstones: [{ x: 0, y: 0.004, z: 0.3, w: 15.1, h: 13.2, facing: 'up' }],
+      cellar_brick: [
+        { x: 0, y: 3.1, z: -6.24, w: 15.1, h: 6.2, facing: '+z' },
+        { x: 0, y: 3.1, z: 6.94, w: 15.1, h: 6.2, facing: '-z' },
+        { x: -7.54, y: 3.1, z: 0.3, w: 13.2, h: 6.2, facing: '+x' },
+        { x: 7.54, y: 3.1, z: 0.3, w: 13.2, h: 6.2, facing: '-x' },
+      ],
+    });
+
     // Spinning Brass Ink Roller inside the Rotary Press!
     const rollerGeo = new THREE.CylinderGeometry(0.42, 0.42, 3.1, 12);
     rollerGeo.rotateZ(Math.PI / 2);
@@ -633,10 +757,11 @@ export class IndoorSceneManager {
       boxPart(0.5, 6.5, 14.2, 8.8, 3.25, 0.7, CREAM),
       boxPart(18, 0.4, 14.5, 0, 6.7, 0.7, OAK),
 
-      // Oak wainscoting dado trim around walls
-      boxPart(17.8, 1.35, 0.16, 0, 0.68, -5.9, OAK),
-      boxPart(0.16, 1.35, 13.8, -8.5, 0.68, 0.7, OAK),
-      boxPart(0.16, 1.35, 13.8, 8.5, 0.68, 0.7, OAK),
+      // Oak dado rail above the painted panelling
+      boxPart(17.1, 0.1, 0.1, 0, 1.38, -5.9, OAK),
+      boxPart(17.1, 0.1, 0.1, 0, 1.38, 7.3, OAK),
+      boxPart(0.1, 0.1, 13.3, -8.5, 1.38, 0.7, OAK),
+      boxPart(0.1, 0.1, 13.3, 8.5, 1.38, 0.7, OAK),
 
       // Floor-to-ceiling Scottish Bookshop Bookshelves along West Wall
       boxPart(1.1, 4.8, 9.2, -7.9, 2.4, 0.2, OAK),
@@ -677,6 +802,27 @@ export class IndoorSceneManager {
     ];
 
     g.add(new THREE.Mesh(mergeColoredParts(parts), this.sharedMat));
+
+    // Painted parquet, oak panelling to the dado rail, rose wallpaper above it, and
+    // encaustic tiles in the doorway
+    const wallH = 6.5 - 1.35;
+    const wallY = 1.35 + wallH / 2;
+    this.addPaintedSurfaces(g, {
+      parquet_floor: [{ x: 0, y: 0.004, z: -0.1, w: 17.1, h: 11.7, facing: 'up' }],
+      encaustic_tiles: [{ x: 0, y: 0.004, z: 6.6, w: 17.1, h: 1.5, facing: 'up' }],
+      wood_panelling: [
+        { x: 0, y: 0.675, z: -5.94, w: 17.1, h: 1.35, facing: '+z' },
+        { x: 0, y: 0.675, z: 7.34, w: 17.1, h: 1.35, facing: '-z' },
+        { x: -8.54, y: 0.675, z: 0.7, w: 13.3, h: 1.35, facing: '+x' },
+        { x: 8.54, y: 0.675, z: 0.7, w: 13.3, h: 1.35, facing: '-x' },
+      ],
+      wallpaper_rose: [
+        { x: 0, y: wallY, z: -5.94, w: 17.1, h: wallH, facing: '+z' },
+        { x: 0, y: wallY, z: 7.34, w: 17.1, h: wallH, facing: '-z' },
+        { x: -8.54, y: wallY, z: 0.7, w: 13.3, h: wallH, facing: '+x' },
+        { x: 8.54, y: wallY, z: 0.7, w: 13.3, h: wallH, facing: '-x' },
+      ],
+    });
 
     // Chalkboard on North-West Wall ("VOTES FOR WOMEN — Wallyford P7 Study Group — Mr Williams")
     const chalkMesh = new THREE.Mesh(

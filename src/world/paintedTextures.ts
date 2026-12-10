@@ -76,7 +76,10 @@ export class PaintedTextures {
     tex.wrapS = THREE.RepeatWrapping;
     // Ground-floor bands repeat sideways only: clamping stops the pavement
     // line bleeding into the top edge when the band is sampled near v = 1
-    tex.wrapT = entry.mode === 'band' || entry.mode === 'sky' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    tex.wrapT =
+      entry.mode === 'band' || entry.mode === 'sky' || entry.mode === 'stripes'
+        ? THREE.ClampToEdgeWrapping
+        : THREE.RepeatWrapping;
     if (entry.mode === 'sky') {
       // Seen big and rarely minified: skip mipmaps (saves a third of its memory)
       tex.generateMipmaps = false;

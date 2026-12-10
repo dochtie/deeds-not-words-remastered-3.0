@@ -282,3 +282,40 @@ export const MAIN_CHARACTER_LOOKS: Record<'pankhurst' | 'inglis' | 'dunlop' | 'm
   },
   macleod: MACLEOD_LOOK,
 };
+
+/** A Member of Parliament in 1909: dark frock coat, some keeping their top hats on in the Chamber. */
+export function mpLook(rand: () => number): CharacterLook {
+  const hat = rand() < 0.4 ? CharHat.topHat : CharHat.none;
+  return {
+    body: CharBody.gent,
+    hat,
+    sash: CharPattern.none,
+    extras: (rand() < 0.55 ? CharExtra.moustache : 0) | CharExtra.buttons,
+    colours: colours({
+      skin: pick(rand, SKIN_TONES.slice(0, 4)),
+      hair: pick(rand, [0x3b281c, 0x6b6560, 0x9a948c, 0x2a1d16, 0xc8c2b8]),
+      coat: pick(rand, [0x1e1c22, 0x24262e, 0x2a2420]),
+      lower: pick(rand, [0x3a3a40, 0x4a4648, 0x2a2a2e]),
+      hat: 0x18161a,
+      accent: pick(rand, [0x7a2a3a, 0x2a3a5a, 0x9a7a2a, 0xd8d2c4]),
+      shirt: 0xf6f2ea,
+    }),
+  };
+}
+
+/** Mr Speaker: black court dress and the full white wig. */
+export const SPEAKER_LOOK: CharacterLook = {
+  body: CharBody.gent,
+  hat: CharHat.none,
+  sash: CharPattern.none,
+  extras: CharExtra.buttons,
+  colours: colours({
+    skin: 0xf0c9a8,
+    hair: 0xf2eee4,
+    coat: 0x16141a,
+    lower: 0x16141a,
+    hat: 0x16141a,
+    accent: 0xf2eee4,
+    shirt: 0xf6f2ea,
+  }),
+};

@@ -7,9 +7,11 @@ import {
   type AABB2D,
   type CityLayout,
 } from './cityData';
-import { MINISTRY_WINDOWS } from '../data/missions';
+import { MINISTRY_WINDOWS, MISSIONS } from '../data/missions';
+import { POSTCARDS } from '../data/postcards';
+import { createStreetFurniture, planStreetFurniture, type FurniturePlacement } from './streetFurniture';
 import type { ProceduralTextureSet } from './textures';
-import { PaintedTextures } from './paintedTextures';
+import { PaintedTextures, paintedTileSize } from './paintedTextures';
 import {
   FACADE_CYCLE,
   FACADE_NONE,
@@ -101,6 +103,41 @@ function mergeBufferGeometries(rawList: readonly THREE.BufferGeometry[]): THREE.
   merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   return merged;
+}
+
+/**
+ * A canvas shop awning on a south-facing wall (at z = wallZ, opening towards +z): a sloping
+ * canopy and a hanging valance, mapped so the striped texture's top three quarters run down
+ * the slope and its bottom quarter (with the scalloped edge in alpha) is the valance.
+ */
+function buildStripedAwning(
+  cx: number,
+  wallZ: number,
+  width: number,
+  reach: number,
+  yWall: number,
+  yFront: number,
+  drop: number,
+  repeatM: number,
+): THREE.BufferGeometry {
+  const x0 = cx - width / 2;
+  const x1 = cx + width / 2;
+  const z0 = wallZ + 0.04;
+  const z1 = wallZ + reach;
+  const u1 = width / repeatM;
+  // prettier-ignore
+  const pos = [
+    x0, yWall, z0,  x1, yWall, z0,  x0, yFront, z1,  x1, yFront, z1,
+    x0, yFront, z1,  x1, yFront, z1,  x0, yFront - drop, z1,  x1, yFront - drop, z1,
+  ];
+  // prettier-ignore
+  const uv = [0, 1, u1, 1, 0, 0.25, u1, 0.25,  0, 0.25, u1, 0.25, 0, 0, u1, 0];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex([0, 2, 1, 1, 2, 3, 4, 6, 5, 5, 6, 7]);
+  g.computeVertexNormals();
+  return g;
 }
 
 function transformedBox(
@@ -937,6 +974,8 @@ export function buildEdwardianCity(
   // --- 6. Iconic Architectural Flourishes for All 8 Landmarks (Merged by Material) ---
   const stoneTrimGeos: THREE.BufferGeometry[] = [];
   const darkSlateGeos: THREE.BufferGeometry[] = [];
+  const copperRoofGeos: THREE.BufferGeometry[] = [];
+  let wspuAwningGeo: THREE.BufferGeometry | null = null;
   const goldAccentGeos: THREE.BufferGeometry[] = [];
   const purpleAccentGeos: THREE.BufferGeometry[] = [];
   const greenAccentGeos: THREE.BufferGeometry[] = [];
@@ -982,7 +1021,7 @@ export function buildEdwardianCity(
       [parl.maxX - 4, parl.maxZ - 4],
     ]) {
       stoneTrimGeos.push(transformedBox(5.5, 26, 5.5, ox, 13, oz));
-      darkSlateGeos.push(transformedCone(4.2, 7.5, 4, ox, 29.7, oz, Math.PI / 4));
+      copperRoofGeos.push(transformedCone(4.2, 7.5, 4, ox, 29.7, oz, Math.PI / 4));
       goldAccentGeos.push(transformedCylinder(0.15, 0.35, 2.2, 5, ox, 34.2, oz));
     }
     // Ceremonial West Portico Columns facing Parliament Square
@@ -1020,7 +1059,7 @@ export function buildEdwardianCity(
     const cx = (mct.minX + mct.maxX) / 2;
     const cz = (mct.minZ + mct.maxZ) / 2;
     stoneTrimGeos.push(transformedBox(19.6, 1.8, 19.6, cx, 26.2, cz));
-    darkSlateGeos.push(transformedCone(13.2, 9.5, 4, cx, 31.8, cz, Math.PI / 4));
+    copperRoofGeos.push(transformedCone(13.2, 9.5, 4, cx, 31.8, cz, Math.PI / 4));
     goldAccentGeos.push(transformedCylinder(0.2, 0.5, 3.6, 6, cx, 37.8, cz));
     // 4 Clock Dials
     const mDials: [number, number, number][] = [
@@ -1064,16 +1103,20 @@ export function buildEdwardianCity(
     const cx = (wspu.minX + wspu.maxX) / 2;
     const cz = (wspu.minZ + wspu.maxZ) / 2;
     darkSlateGeos.push(transformedCone(24, 5.2, 4, cx, wspu.height + 2.6, cz, Math.PI / 4));
-    // Tricolour Front Awning over Tea Rooms entrance (south face z = -42)
-    purpleAccentGeos.push(transformedBox(26, 0.9, 3.6, cx, 5.4, wspu.maxZ + 1.8));
-    greenAccentGeos.push(transformedBox(26, 0.35, 3.8, cx, 4.85, wspu.maxZ + 1.85));
+    // Purple, white and green canvas awning over the Tea Rooms entrance (south face)
+    wspuAwningGeo = buildStripedAwning(cx, wspu.maxZ, 26, 3.5, 5.9, 4.75, 0.55, paintedTileSize('awning_wspu')[0]);
+    goldAccentGeos.push(transformedBox(26.2, 0.12, 0.12, cx, 5.92, wspu.maxZ + 0.08));
     // Roof Flagpoles
     goldAccentGeos.push(transformedCylinder(0.14, 0.18, 9, 6, cx - 12, wspu.height + 4.5, wspu.maxZ - 2));
     goldAccentGeos.push(transformedCylinder(0.14, 0.18, 9, 6, cx + 12, wspu.height + 4.5, wspu.maxZ - 2));
     purpleAccentGeos.push(transformedBox(4.8, 2.2, 0.2, cx - 9.6, wspu.height + 7.4, wspu.maxZ - 2));
     greenAccentGeos.push(transformedBox(4.8, 2.2, 0.2, cx + 14.4, wspu.height + 7.4, wspu.maxZ - 2));
     // Warm Safe House Entrance Lantern
-    glowLampGeos.push(transformedBox(1.6, 1.6, 1.6, cx, 6.8, wspu.maxZ + 1.1));
+    // hangs under the awning by the door, on a short brass drop
+    goldAccentGeos.push(transformedCylinder(0.05, 0.05, 0.55, 5, cx, 5.35, wspu.maxZ + 0.9));
+    goldAccentGeos.push(transformedBox(0.95, 0.14, 0.95, cx, 5.02, wspu.maxZ + 0.9));
+    glowLampGeos.push(transformedBox(0.8, 0.95, 0.8, cx, 4.5, wspu.maxZ + 0.9));
+    goldAccentGeos.push(transformedBox(0.95, 0.12, 0.95, cx, 3.98, wspu.maxZ + 0.9));
   }
 
   // 6f. Dr Elsie Inglis's Bookshop (Green Edwardian Awning + Safe House Lantern)
@@ -1126,7 +1169,7 @@ export function buildEdwardianCity(
   // brings its average back to the warm pale stone (#e5d4b1) the trim was before.
   const STONE_TRIM_TINT = new THREE.Color(0.88, 1.07, 2.2);
 
-  // Flush merged landmark meshes (8 draw calls total for all 8 landmarks!)
+  // Flush merged landmark meshes (one draw call per material for all 8 landmarks)
   const addMerged = (list: THREE.BufferGeometry[], mat: THREE.Material) => {
     if (list.length === 0) return;
     const geo = trackGeo(mergeBufferGeometries(list));
@@ -1136,6 +1179,18 @@ export function buildEdwardianCity(
 
   addMerged(stoneTrimGeos, trackMat(createWorldPlanarMaterial(painted, 'ashlar_plain', STONE_TRIM_TINT)));
   addMerged(darkSlateGeos, trackMat(createWorldPlanarMaterial(painted, 'slate_roof', '#9aa3b8')));
+  if (wspuAwningGeo) {
+    root.add(
+      new THREE.Mesh(
+        trackGeo(wspuAwningGeo),
+        trackMat(
+          new THREE.MeshLambertMaterial({ map: painted.get('awning_wspu'), alphaTest: 0.5, side: THREE.DoubleSide }),
+        ),
+      ),
+    );
+  }
+  // Verdigris copper on the market clock tower and the Parliament turrets
+  addMerged(copperRoofGeos, trackMat(createWorldPlanarMaterial(painted, 'copper_roof')));
   addMerged(goldAccentGeos, trackMat(new THREE.MeshLambertMaterial({ color: '#f0b429' })));
   addMerged(purpleAccentGeos, trackMat(new THREE.MeshLambertMaterial({ color: '#6a1b9a' })));
   addMerged(greenAccentGeos, trackMat(new THREE.MeshLambertMaterial({ color: '#1b7a43' })));
@@ -1171,128 +1226,43 @@ export function buildEdwardianCity(
     root.add(posterInst);
   }
 
-  // --- 8. Instanced Street Furniture (Gaslamps, Trees, Benches, Pillar Boxes, Railings, Tram Stops) ---
-  // 8a. Cast-Iron Edwardian Gaslamps along main boulevards
-  const lampPositions: Vec2[] = [];
-  for (const coord of [-260, -218, -165, -118, -60, -20, 20, 60, 118, 165, 218, 260]) {
-    const candidates: Vec2[] = [
-      { x: coord, z: -187 },
-      { x: coord, z: 13 },
-      { x: coord, z: 187 },
-      { x: -187, z: coord },
-      { x: 13, z: coord },
-      { x: 187, z: coord },
-    ];
-    for (const c of candidates) {
-      if (
-        !isOnRoadCorridor(c.x, c.z, 0.5) &&
-        !isPointInSolidBuilding(c.x, c.z, 1.4, 0) &&
-        !isNearKeyZone(layout, c.x, c.z, 5.5)
-      ) {
-        lampPositions.push(c);
-      }
+  // --- 8. Storybook Street Furniture: lamps, trees, kiosks, benches, carts and clutter ---
+  // Everything is placed by rule (streetFurniture.ts) and drawn as ONE BatchedMesh.
+  const fixedFurniture: FurniturePlacement[] = [];
+  // Pillar boxes where the posting missions expect them
+  for (const pb of layout.pillarBoxes) {
+    fixedFurniture.push({ kind: 'pillarBox', x: pb.position.x, z: pb.position.z, ry: 0 });
+  }
+  // The five newspaper kiosks (where a suffragette can swap her hat to lose the police)
+  for (const k of [
+    { x: -186, z: -185, ry: 0 },
+    { x: 185, z: -185, ry: Math.PI },
+    { x: -184, z: -16, ry: Math.PI / 2 },
+    { x: -116, z: 185, ry: 0 },
+    { x: 126, z: 185, ry: Math.PI },
+  ]) {
+    fixedFurniture.push({ kind: 'kiosk', ...k, tint: 0x2f6b4a });
+  }
+  // Wrought-iron railings framing Parliament Square (x = 185) with short returns
+  for (let z = 128; z <= 172; z += 4) fixedFurniture.push({ kind: 'railing', x: 185, z, ry: Math.PI / 2 });
+  for (let x = 175; x <= 183; x += 4) {
+    fixedFurniture.push({ kind: 'railing', x, z: 126, ry: 0 });
+    fixedFurniture.push({ kind: 'railing', x, z: 174, ry: 0 });
+  }
+  // Tram stop flags on the pavement beside each stop
+  for (const stop of layout.tramStops) {
+    const ox = stop.position.x < 0 ? -5.2 : 5.2;
+    const oz = stop.position.z < 0 ? -5.2 : 5.2;
+    let sx = stop.position.x + ox;
+    let sz = stop.position.z + oz;
+    if (isPointInSolidBuilding(sx, sz, 1.5, 0)) {
+      sx = stop.position.x - ox;
+      sz = stop.position.z - oz;
     }
+    fixedFurniture.push({ kind: 'tramStop', x: sx, z: sz, ry: 0 });
   }
-  let lampHaloMat: THREE.MeshBasicMaterial | null = null;
-  let lampHalosMesh: THREE.InstancedMesh | null = null;
-  if (lampPositions.length > 0) {
-    const postGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.24, 5.2, 6));
-    const headGeo = trackGeo(new THREE.CylinderGeometry(0.45, 0.28, 0.85, 6));
-    const haloGeo = trackGeo(new THREE.OctahedronGeometry(1.35, 0));
-    const ironMat = trackMat(new THREE.MeshLambertMaterial({ color: '#22262e' }));
-    const lanternMat = trackMat(new THREE.MeshBasicMaterial({ color: '#ffdf8c' }));
-    lampHaloMat = trackMat(
-      new THREE.MeshBasicMaterial({
-        color: '#ffcf5e',
-        transparent: true,
-        opacity: 0.36,
-        depthWrite: false,
-      }),
-    );
-    const lampPosts = new THREE.InstancedMesh(postGeo, ironMat, lampPositions.length);
-    const lampHeads = new THREE.InstancedMesh(headGeo, lanternMat, lampPositions.length);
-    const lampHalos = new THREE.InstancedMesh(haloGeo, lampHaloMat, lampPositions.length);
-    lampHalos.visible = false; // Lit prominently during twilight vigils; saves transparent overdraw in golden hour
-    lampHalosMesh = lampHalos;
-    lampPositions.forEach((p, i) => {
-      dummy.position.set(p.x, 2.6, p.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      lampPosts.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(p.x, 5.45, p.z);
-      dummy.updateMatrix();
-      lampHeads.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(p.x, 5.5, p.z);
-      dummy.updateMatrix();
-      lampHalos.setMatrixAt(i, dummy.matrix);
-    });
-    lampPosts.instanceMatrix.needsUpdate = true;
-    lampHeads.instanceMatrix.needsUpdate = true;
-    lampHalos.instanceMatrix.needsUpdate = true;
-    root.add(lampPosts, lampHeads, lampHalos);
-  }
-
-  // 8b. Instanced Edwardian Park Trees (Princes Gardens, Parliament Square, Boulevards)
-  const treePositions: Vec2[] = [];
-  const rawTrees: Vec2[] = [
-    // Princes Gardens perimeter grove
-    { x: -176, z: -176 }, { x: -162, z: -176 }, { x: -130, z: -176 }, { x: -116, z: -176 },
-    { x: -176, z: -158 }, { x: -176, z: -132 }, { x: -176, z: -118 },
-    { x: -116, z: -156 }, { x: -116, z: -130 }, { x: -116, z: -118 },
-    { x: -162, z: -118 }, { x: -132, z: -118 },
-    // Princes Parade verge
-    { x: -245, z: -216 }, { x: -165, z: -216 }, { x: -125, z: -216 }, { x: -55, z: -216 },
-    // Parliament Square ceremonial oaks
-    { x: 126, z: 126 }, { x: 170, z: 126 }, { x: 126, z: 170 }, { x: 170, z: 170 },
-    { x: 148, z: 172 }, { x: 126, z: 148 },
-    // Market Square & WSPU pocket trees
-    { x: 128, z: -76 }, { x: 170, z: -76 }, { x: 170, z: -28 },
-    { x: -182, z: -30 }, { x: -116, z: -78 }, { x: -72, z: 162 },
-  ];
-  for (const t of rawTrees) {
-    if (
-      !isOnRoadCorridor(t.x, t.z, 1.2) &&
-      !isPointInSolidBuilding(t.x, t.z, 2.2, 0) &&
-      !isNearKeyZone(layout, t.x, t.z, 6.2)
-    ) {
-      treePositions.push(t);
-    }
-  }
-  if (treePositions.length > 0) {
-    const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.48, 3.2, 6));
-    const crownGeo = trackGeo(new THREE.DodecahedronGeometry(2.6, 0));
-    const trunkMat = trackMat(new THREE.MeshLambertMaterial({ color: '#5c3c24' }));
-    const crownMat = trackMat(new THREE.MeshLambertMaterial({ color: '#397843' }));
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treePositions.length);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, treePositions.length);
-    const greens = ['#336e3d', '#3f8248', '#4f8f4b', '#2e6338'];
-
-    treePositions.forEach((p, i) => {
-      const s = 0.85 + ((i * 37) % 35) / 100;
-      dummy.position.set(p.x, 1.6 * s, p.z);
-      dummy.rotation.set(0, i * 0.8, 0);
-      dummy.scale.set(s, s, s);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(p.x, 4.5 * s, p.z);
-      dummy.scale.set(s * 1.05, s * 1.15, s * 1.05);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(i, dummy.matrix);
-      tint.set(greens[i % greens.length]);
-      crowns.setColorAt(i, tint);
-    });
-    trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-    root.add(trunks, crowns);
-  }
-
-  // 8c. Instanced Park Benches (Princes Gardens & Market Square)
-  const benchSpecs: { x: number; z: number; ry: number }[] = [
+  // Garden benches and flowerbeds the old city had
+  for (const b of [
     { x: -162, z: -147, ry: Math.PI / 2 },
     { x: -132, z: -147, ry: -Math.PI / 2 },
     { x: -147, z: -164, ry: 0 },
@@ -1301,112 +1271,108 @@ export function buildEdwardianCity(
     { x: 160, z: -22, ry: 0 },
     { x: 136, z: 162, ry: Math.PI },
     { x: 162, z: 162, ry: Math.PI },
+  ]) {
+    fixedFurniture.push({ kind: 'bench', ...b });
+  }
+  for (const f of [
+    { x: -168, z: -135 },
+    { x: -126, z: -135 },
+    { x: -168, z: -168 },
+    { x: -126, z: -168 },
+    { x: 132, z: 142 },
+    { x: 164, z: 142 },
+  ]) {
+    fixedFurniture.push({ kind: 'flowerBed', ...f, ry: 0 });
+  }
+  // The old city's park and verge trees, kept where they still fit
+  const keptTrees: Vec2[] = [
+    { x: -176, z: -176 }, { x: -162, z: -176 }, { x: -130, z: -176 }, { x: -116, z: -176 },
+    { x: -176, z: -158 }, { x: -176, z: -132 }, { x: -176, z: -118 },
+    { x: -116, z: -156 }, { x: -116, z: -130 }, { x: -116, z: -118 },
+    { x: -162, z: -118 }, { x: -132, z: -118 },
+    { x: 126, z: 126 }, { x: 170, z: 126 }, { x: 126, z: 170 }, { x: 170, z: 170 },
+    { x: 148, z: 172 }, { x: 126, z: 148 },
+    { x: 128, z: -76 }, { x: 170, z: -76 }, { x: 170, z: -28 },
+    { x: -182, z: -30 }, { x: -116, z: -78 }, { x: -72, z: 162 },
   ];
-  const benchGeoParts = [
-    transformedBox(2.4, 0.14, 0.68, 0, 0.52, 0),
-    transformedBox(2.4, 0.55, 0.12, 0, 0.86, -0.3),
-    transformedBox(0.16, 0.52, 0.64, -1.0, 0.26, 0),
-    transformedBox(0.16, 0.52, 0.64, 1.0, 0.26, 0),
-  ];
-  const benchGeo = trackGeo(mergeBufferGeometries(benchGeoParts));
-  benchGeoParts.forEach((g) => g.dispose());
-  const benchMat = trackMat(new THREE.MeshLambertMaterial({ color: '#6b4226' }));
-  const benchInst = new THREE.InstancedMesh(benchGeo, benchMat, benchSpecs.length);
-  benchSpecs.forEach((b, i) => {
-    dummy.position.set(b.x, 0, b.z);
-    dummy.rotation.set(0, b.ry, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    benchInst.setMatrixAt(i, dummy.matrix);
+  const oakGreens = [0x5d9b4f, 0x6fae55, 0x4f8a45, 0x7fb45a];
+  keptTrees.forEach((t, i) => {
+    if (
+      !isOnRoadCorridor(t.x, t.z, 1.2) &&
+      !isPointInSolidBuilding(t.x, t.z, 2.2, 0) &&
+      !isNearKeyZone(layout, t.x, t.z, 6.2)
+    ) {
+      fixedFurniture.push({
+        kind: 'treeOak',
+        x: t.x,
+        z: t.z,
+        ry: i * 0.8,
+        scale: 0.95 + ((i * 37) % 30) / 100,
+        tint: oakGreens[i % oakGreens.length],
+      });
+    }
   });
-  benchInst.instanceMatrix.needsUpdate = true;
-  root.add(benchInst);
 
-  // 8d. Iconic Red Royal Mail Pillar Boxes at every layout.pillarBoxes coordinate (1 Draw Call!)
-  if (layout.pillarBoxes.length > 0) {
-    const pbParts = [
-      transformedCylinder(0.46, 0.5, 1.55, 10, 0, 0.78, 0),
-      transformedCylinder(0.54, 0.54, 0.14, 10, 0, 1.58, 0),
-      transformedCone(0.52, 0.28, 10, 0, 1.78, 0),
-    ];
-    const pbGeo = trackGeo(mergeBufferGeometries(pbParts));
-    pbParts.forEach((g) => g.dispose());
-    const pbMat = trackMat(new THREE.MeshLambertMaterial({ color: '#b81d24' }));
-    const pbInst = new THREE.InstancedMesh(pbGeo, pbMat, layout.pillarBoxes.length);
-    layout.pillarBoxes.forEach((pb, i) => {
-      dummy.position.set(pb.position.x, 0, pb.position.z);
+  // Spots that must stay clear: mission steps, postcards, doors, spawns, the market stalls
+  const furnitureExclusions: { x: number; z: number; r: number }[] = [
+    { ...layout.playerStart, r: 5 },
+    { ...layout.bailHouseRespawn, r: 5 },
+    { ...layout.mpStagePos, r: 6 },
+    { ...layout.soapboxPos, r: 5 },
+    { ...layout.railingsPos, r: 3 },
+    ...layout.safeHouses.map((h) => ({ ...h.entryPos, r: 5 })),
+    ...layout.vehicleSpawns.map((v) => ({ ...v.position, r: 5 })),
+    ...layout.pillarBoxes.map((p) => ({ ...p.position, r: 2.2 })),
+    ...layout.tramStops.map((t) => ({ ...t.position, r: 4 })),
+    ...MINISTRY_WINDOWS.map((w) => ({ ...w.interactPos, r: 4 })),
+    ...POSTCARDS.map((c) => ({ x: c.position.x, z: c.position.z, r: 3 })),
+    ...MISSIONS.flatMap((m) => [
+      { ...m.startPos, r: 4.5 },
+      ...m.steps.map((st) => ({ ...st.interactPos, r: Math.min(6, Math.max(3, st.radius)) })),
+    ]),
+    // Market stalls and the Princes Gardens bandstand (drawn with the vignettes below)
+    { x: 112, z: -48, r: 3.4 },
+    { x: 112, z: -24, r: 3.4 },
+    { x: 176, z: -48, r: 3.4 },
+    { x: 176, z: -24, r: 3.4 },
+    { x: 132, z: -12, r: 3.4 },
+    { x: 162, z: -12, r: 3.4 },
+    { x: -147, z: -116, r: 6 },
+  ];
+  const furniture = createStreetFurniture(
+    planStreetFurniture({ layout, exclusions: furnitureExclusions, fixed: fixedFurniture }),
+  );
+  root.add(furniture.mesh);
+
+  // Twilight glow around every gas lantern (hidden in golden hour: no transparent overdraw)
+  let lampHaloMat: THREE.MeshBasicMaterial | null = null;
+  let lampHalosMesh: THREE.InstancedMesh | null = null;
+  if (furniture.lamps.length > 0) {
+    const haloGeo = trackGeo(new THREE.OctahedronGeometry(0.95, 0));
+    lampHaloMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#ffcf5e',
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      }),
+    );
+    const lampHalos = new THREE.InstancedMesh(haloGeo, lampHaloMat, furniture.lamps.length);
+    lampHalos.name = 'lamp_halos';
+    lampHalos.visible = false;
+    lampHalosMesh = lampHalos;
+    furniture.lamps.forEach((p, i) => {
+      dummy.position.set(p.x, p.y, p.z);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      pbInst.setMatrixAt(i, dummy.matrix);
+      lampHalos.setMatrixAt(i, dummy.matrix);
     });
-    pbInst.instanceMatrix.needsUpdate = true;
-    root.add(pbInst);
+    lampHalos.instanceMatrix.needsUpdate = true;
+    root.add(lampHalos);
   }
 
-  // 8e. Wrought-Iron Parliament Railings near layout.railingsPos & Parliament Palace frontage
-  const railingSegments: { x: number; z: number; ry: number }[] = [];
-  // Iconic railing row just east of railingsPos (x=185, z=126..174) framing Parliament Square
-  for (let z = 128; z <= 172; z += 4) {
-    railingSegments.push({ x: 185, z, ry: Math.PI / 2 });
-  }
-  // Short north/south corner returns
-  for (let x = 175; x <= 183; x += 4) {
-    railingSegments.push({ x, z: 126, ry: 0 });
-    railingSegments.push({ x, z: 174, ry: 0 });
-  }
-  const railParts: THREE.BufferGeometry[] = [
-    transformedBox(4.0, 0.12, 0.12, 0, 1.65, 0),
-    transformedBox(4.0, 0.12, 0.12, 0, 0.35, 0),
-  ];
-  for (let x = -1.8; x <= 1.81; x += 0.45) {
-    railParts.push(transformedBox(0.08, 1.9, 0.08, x, 0.95, 0));
-  }
-  const railGeo = trackGeo(mergeBufferGeometries(railParts));
-  railParts.forEach((g) => g.dispose());
-  const railMat = trackMat(new THREE.MeshLambertMaterial({ color: '#1b1d24' }));
-  const railInst = new THREE.InstancedMesh(railGeo, railMat, railingSegments.length);
-  railingSegments.forEach((r, i) => {
-    dummy.position.set(r.x, 0, r.z);
-    dummy.rotation.set(0, r.ry, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    railInst.setMatrixAt(i, dummy.matrix);
-  });
-  railInst.instanceMatrix.needsUpdate = true;
-  root.add(railInst);
-
-  // 8f. Tram Stop Posts & Shelters along layout.tramStops (1 Draw Call!)
-  if (layout.tramStops.length > 0) {
-    const stopParts = [
-      transformedCylinder(0.12, 0.16, 3.6, 6, 0, 1.8, 0),
-      transformedBox(1.5, 0.75, 0.16, 0, 3.25, 0),
-    ];
-    const stopGeo = trackGeo(mergeBufferGeometries(stopParts));
-    stopParts.forEach((g) => g.dispose());
-    const stopMat = trackMat(new THREE.MeshLambertMaterial({ color: '#9c3b2b' }));
-    const stopInst = new THREE.InstancedMesh(stopGeo, stopMat, layout.tramStops.length);
-    layout.tramStops.forEach((stop, i) => {
-      // Offset stop signpost onto pavement verge beside the track
-      const ox = stop.position.x < 0 ? -5.2 : 5.2;
-      const oz = stop.position.z < 0 ? -5.2 : 5.2;
-      let sx = stop.position.x + ox;
-      let sz = stop.position.z + oz;
-      if (isPointInSolidBuilding(sx, sz, 1.5, 0)) {
-        sx = stop.position.x - ox;
-        sz = stop.position.z - oz;
-      }
-      dummy.position.set(sx, 0, sz);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      stopInst.setMatrixAt(i, dummy.matrix);
-    });
-    stopInst.instanceMatrix.needsUpdate = true;
-    root.add(stopInst);
-  }
-
-  const kioskPositions: Vec2[] = [];
+  const kioskPositions = furniture.kioskPositions;
   const chimneyTops: Vec3[] = [];
 
   // 8g. Living Edwardian Street Vignettes (Market Stalls, Princes Gardens Bandstand, Flowerbeds, Kiosks, Chimneys & Awnings — 1 merged draw call!)
@@ -1495,38 +1461,6 @@ export function buildEdwardianCity(
     }
     pushPropCyl(0.4, 4.9, 1.65, 8, bx, 4.65, bz, GREEN);
     pushPropCyl(0.18, 0.25, 0.8, 6, bx, 5.75, bz, FLOWER_B);
-
-    // 3. Ornamental Flowerbeds in Princes Gardens & Parliament Square
-    const flowerbeds: { x: number; z: number }[] = [
-      { x: -168, z: -135 },
-      { x: -126, z: -135 },
-      { x: -168, z: -168 },
-      { x: -126, z: -168 },
-      { x: 132, z: 142 },
-      { x: 164, z: 142 },
-    ];
-    for (const f of flowerbeds) {
-      pushPropBox(4.2, 0.34, 2.4, f.x, 0.17, f.z, STONE);
-      pushPropBox(3.6, 0.28, 1.8, f.x, 0.42, f.z, GREEN);
-      pushPropBox(1.2, 0.22, 0.9, f.x - 0.8, 0.62, f.z, FLOWER_A);
-      pushPropBox(1.2, 0.22, 0.9, f.x + 0.8, 0.62, f.z, FLOWER_B);
-    }
-
-    // 4. Edwardian Newspaper Kiosks & Votes for Women Leaflet Stands
-    const kiosks: { x: number; z: number; ry: number }[] = [
-      { x: -186, z: -185, ry: 0 },
-      { x: 185, z: -185, ry: Math.PI },
-      { x: -184, z: -16, ry: Math.PI / 2 },
-      { x: -116, z: 185, ry: 0 },
-      { x: 126, z: 185, ry: Math.PI },
-    ];
-    for (const k of kiosks) {
-      kioskPositions.push({ x: k.x, z: k.z });
-      pushPropBox(2.2, 2.5, 1.8, k.x, 1.25, k.z, GREEN, k.ry);
-      pushPropBox(2.55, 0.35, 2.15, k.x, 2.65, k.z, CRIMSON, k.ry);
-      pushPropBox(1.7, 0.8, 1.92, k.x, 1.6, k.z, CREAM, k.ry);
-      pushPropBox(1.5, 0.24, 1.96, k.x, 2.15, k.z, PURPLE, k.ry);
-    }
 
     // 5. Edwardian Rooftop Chimney Stacks & Terracotta Pots (merged at +0 draw calls!)
     const CHIMNEY_BRICK = 0x7b4536;
@@ -1843,6 +1777,8 @@ export function buildEdwardianCity(
   let currentAtmosphere: AtmosphereMode = 'golden_hour';
   const fogColor = new THREE.Color(SKY_PALETTES.golden_hour.fog);
   let swayTime = 0;
+  // Where the camera is, for the furniture's distance fade (set by followCamera)
+  const furnitureCam = new THREE.Vector3(layout.playerStart.x, 20, layout.playerStart.z);
 
   return {
     root,
@@ -1918,6 +1854,7 @@ export function buildEdwardianCity(
       visibleBunting = Math.min(buntingRefs.length, BASE_BUNTING_COUNT + n * 2);
     },
     followCamera(cameraPos: THREE.Vector3) {
+      furnitureCam.copy(cameraPos);
       sky.mesh.position.copy(cameraPos);
       sunDisc.position.set(
         cameraPos.x + SUN_DIR.x * (SKY_RADIUS - 20),
@@ -1933,6 +1870,7 @@ export function buildEdwardianCity(
     update(dt: number) {
       const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
       swayTime += safeDt;
+      furniture.update(safeDt, furnitureCam);
       for (let i = 0; i < buntingRefs.length; i += 1) {
         if (i >= visibleBunting) {
           buntingInst.setMatrixAt(i, barricadeZeroMatrix);
@@ -1967,6 +1905,7 @@ export function buildEdwardianCity(
       }
     },
     dispose() {
+      furniture.dispose();
       for (const g of geometries) g.dispose();
       for (const m of materials) m.dispose();
       for (const t of ownedTextures) t.dispose();

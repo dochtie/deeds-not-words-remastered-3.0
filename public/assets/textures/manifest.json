@@ -25,9 +25,9 @@
       256,
       256
     ],
-    "kb": 3.6,
-    "candidate": 0,
-    "avg": "#9da0b0"
+    "kb": 13.5,
+    "candidate": "painted in code (tools/textures/paint_awning.py)",
+    "avg": "#94989d"
   },
   "brick_ground": {
     "file": "brick_ground.webp",
@@ -124,15 +124,15 @@
     "mode": "tile",
     "tile_m": [
       2.0,
-      1.96
+      2.0
     ],
     "px": [
       512,
-      500
+      512
     ],
-    "kb": 30.7,
-    "candidate": 1,
-    "avg": "#609f88"
+    "kb": 15.6,
+    "candidate": "painted in code (tools/textures/paint_copper.py)",
+    "avg": "#64a693"
   },
   "encaustic_tiles": {
     "file": "encaustic_tiles.webp",

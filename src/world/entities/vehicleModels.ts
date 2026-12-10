@@ -1,5 +1,17 @@
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import {
+  archRoof,
+  ball,
+  box,
+  drumX,
+  drumZ,
+  Kit,
+  lamp,
+  mudguard,
+  rbox,
+  rod,
+  v,
+} from '../storybookKit';
 
 /**
  * Storybook vehicle models: chunky rounded bodies, curved mudguards, brass lamps and
@@ -10,184 +22,6 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
  * Wheels are not part of the bodies: they spin, so they are drawn by the shared wheel
  * InstancedMesh (createSpokedWheelGeometry) at the mounts vehicles.ts defines.
  */
-
-class Kit {
-  private readonly parts: THREE.BufferGeometry[] = [];
-  private readonly paintFlags: number[] = [];
-  private readonly color = new THREE.Color();
-
-  /** Add a geometry that already carries its own per-vertex colours. */
-  addColored(geo: THREE.BufferGeometry): this {
-    const g = geo.index ? geo.toNonIndexed() : geo;
-    if (g !== geo) geo.dispose();
-    for (const name of Object.keys(g.attributes)) {
-      if (name !== 'position' && name !== 'normal' && name !== 'color') g.deleteAttribute(name);
-    }
-    if (!g.getAttribute('normal')) g.computeVertexNormals();
-    this.parts.push(g);
-    this.paintFlags.push(0);
-    return this;
-  }
-
-  /** A body panel: its colour is multiplied by the per-instance paint colour. */
-  paint(geo: THREE.BufferGeometry, color: THREE.ColorRepresentation): this {
-    this.add(geo, color);
-    this.paintFlags[this.paintFlags.length - 1] = 1;
-    return this;
-  }
-
-  add(geo: THREE.BufferGeometry, color: THREE.ColorRepresentation): this {
-    const g = geo.index ? geo.toNonIndexed() : geo;
-    if (g !== geo) geo.dispose();
-    for (const name of Object.keys(g.attributes)) {
-      if (name !== 'position' && name !== 'normal') g.deleteAttribute(name);
-    }
-    if (!g.getAttribute('normal')) g.computeVertexNormals();
-    this.color.set(color);
-    const n = g.getAttribute('position').count;
-    const col = new Float32Array(n * 3);
-    for (let i = 0; i < n; i += 1) {
-      col[i * 3] = this.color.r;
-      col[i * 3 + 1] = this.color.g;
-      col[i * 3 + 2] = this.color.b;
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    this.parts.push(g);
-    this.paintFlags.push(0);
-    return this;
-  }
-
-  build(): THREE.BufferGeometry {
-    let total = 0;
-    for (const p of this.parts) total += p.getAttribute('position').count;
-    const pos = new Float32Array(total * 3);
-    const nrm = new Float32Array(total * 3);
-    const col = new Float32Array(total * 3);
-    const paint = new Float32Array(total);
-    let o = 0;
-    this.parts.forEach((p, i) => {
-      const n = p.getAttribute('position').count;
-      pos.set(p.getAttribute('position').array as Float32Array, o * 3);
-      nrm.set(p.getAttribute('normal').array as Float32Array, o * 3);
-      col.set(p.getAttribute('color').array as Float32Array, o * 3);
-      if (this.paintFlags[i]) paint.fill(1, o, o + n);
-      o += n;
-      p.dispose();
-    });
-    const out = new THREE.BufferGeometry();
-    out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    out.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-    out.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    if (this.paintFlags.some((f) => f)) out.setAttribute('aPaint', new THREE.BufferAttribute(paint, 1));
-    out.computeBoundingSphere();
-    return out;
-  }
-}
-
-// ---- Shape helpers -------------------------------------------------------------------------
-
-/**
- * A rounded box. Small trims are plain boxes (the outline already softens them); one
- * rounding segment is a chamfer, which reads as rounded at game distance; only the big
- * body panels pass seg = 2.
- */
-function rbox(w: number, h: number, d: number, r: number, x: number, y: number, z: number, seg = 1): THREE.BufferGeometry {
-  if (r < 0.045) return box(w, h, d, x, y, z);
-  const g = new RoundedBoxGeometry(w, h, d, seg, Math.min(r, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001));
-  g.translate(x, y, z);
-  return g;
-}
-
-function box(w: number, h: number, d: number, x: number, y: number, z: number): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(w, h, d);
-  g.translate(x, y, z);
-  return g;
-}
-
-/** A cylinder from point a to point b. */
-function rod(a: THREE.Vector3, b: THREE.Vector3, r: number, seg = 6): THREE.BufferGeometry {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = dir.length();
-  const g = new THREE.CylinderGeometry(r, r, len, seg, 1, false);
-  g.translate(0, len / 2, 0);
-  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
-  g.translate(a.x, a.y, a.z);
-  return g;
-}
-
-const v = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
-
-/** A cylinder lying along X (axles, lamps pointing forward use lampZ). */
-function drumX(r: number, len: number, x: number, y: number, z: number, seg = 12): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(r, r, len, seg);
-  g.rotateZ(Math.PI / 2);
-  g.translate(x, y, z);
-  return g;
-}
-
-/** A cylinder pointing along Z (lamps, horns, radiator caps). */
-function drumZ(r0: number, r1: number, len: number, x: number, y: number, z: number, seg = 12): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(r0, r1, len, seg);
-  g.rotateX(Math.PI / 2);
-  g.translate(x, y, z);
-  return g;
-}
-
-function ball(r: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, seg = 6): THREE.BufferGeometry {
-  const g = new THREE.SphereGeometry(r, seg, Math.max(3, Math.round(seg * 0.6)));
-  g.scale(sx, sy, sz);
-  g.translate(x, y, z);
-  return g;
-}
-
-/**
- * A curved mudguard: a strip of cylinder shell arching over a wheel, opening towards
- * the ground, `width` wide across the car.
- */
-function mudguard(radius: number, width: number, x: number, y: number, z: number, arc = Math.PI * 0.95): THREE.BufferGeometry {
-  // Cylinder axis Y -> X after rotateZ; theta centred on PI/2 puts the arc over the top.
-  const outer = new THREE.CylinderGeometry(radius, radius, width, 14, 1, true, Math.PI / 2 - arc / 2, arc);
-  outer.rotateZ(Math.PI / 2);
-  outer.translate(x, y, z);
-  // Thickness: a slightly smaller shell facing inwards, so it reads from below too
-  const inner = new THREE.CylinderGeometry(radius - 0.04, radius - 0.04, width, 14, 1, true, Math.PI / 2 - arc / 2, arc);
-  inner.rotateZ(Math.PI / 2);
-  inner.translate(x, y, z);
-  flipFaces(inner);
-  const merged = new Kit().add(outer, 0xffffff).add(inner, 0xffffff).build();
-  merged.deleteAttribute('color');
-  return merged;
-}
-
-/** Turns an indexed geometry inside out (reverse winding, negate normals). */
-function flipFaces(g: THREE.BufferGeometry): void {
-  const idx = g.index;
-  if (idx) {
-    for (let i = 0; i < idx.count; i += 3) {
-      const a = idx.getX(i + 1);
-      idx.setX(i + 1, idx.getX(i + 2));
-      idx.setX(i + 2, a);
-    }
-  }
-  const n = g.getAttribute('normal');
-  for (let i = 0; i < n.count; i += 1) n.setXYZ(i, -n.getX(i), -n.getY(i), -n.getZ(i));
-}
-
-/** An arched roof: a curved shell along Z, crown at the top, closed at the ends. */
-function archRoof(radius: number, halfAngle: number, length: number, squash: number, y: number, z: number): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(radius, radius, length, 18, 1, false, -halfAngle, halfAngle * 2);
-  g.rotateX(-Math.PI / 2);
-  g.scale(1, squash, 1);
-  g.translate(0, y, z);
-  return g;
-}
-
-/** A lamp: brass drum with a glowing lens at the front. */
-function lamp(kit: Kit, x: number, y: number, z: number, r = 0.14, brass = 0xd9a83c, glow = 0xfff0b0): void {
-  kit.add(drumZ(r, r * 0.85, r * 1.4, x, y, z), brass);
-  kit.add(drumZ(r * 0.8, r * 0.8, 0.03, x, y, z + r * 0.72), glow);
-  kit.add(ball(r * 0.45, x, y + r * 0.95, z - r * 0.1), brass);
-}
 
 // ---- Wheels ------------------------------------------------------------------------------------
 

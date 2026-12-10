@@ -249,7 +249,7 @@ function bootstrap(): void {
   const vehicles = new VehicleManager(CITY_LAYOUT);
   const npcs = new NpcManager(CITY_LAYOUT);
   const streetEvents = new StreetEventDirector();
-  const interiors = new IndoorSceneManager();
+  const interiors = new IndoorSceneManager(painted);
 
   scene.add(
     city.root,
