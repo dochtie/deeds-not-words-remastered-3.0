@@ -3,6 +3,7 @@ export interface InputSnapshot {
   moveZ: number; // -1..1 (W/S or Up/Down or Touch stick)
   sprint: boolean; // Shift
   jumpOrAction: boolean; // Space (edge/hold)
+  jumpHeld: boolean; // Space held down (god mode: fly upwards)
   interactJustPressed: boolean; // E
   vehicleJustPressed: boolean; // F
   radioJustPressed: boolean; // R
@@ -12,11 +13,21 @@ export interface InputSnapshot {
   leafletJustPressed: boolean; // G
   chalkJustPressed: boolean; // C
   stoneJustPressed: boolean; // Q
+  /** The secret god-mode code was just typed (see GOD_MODE_CODE). */
+  godModeToggled: boolean;
   orbitDeltaX: number;
   orbitDeltaY: number;
 }
 
 export type TouchActionKind = 'interact' | 'vehicle' | 'chant' | 'sprint';
+
+/**
+ * Mr Williams' secret god mode: type these digits during play (on the number row or the
+ * number pad, each within GOD_MODE_KEY_GAP_MS of the last). No digit key does anything
+ * else in the game, so typing the code never mutes the sound, changes the radio, etc.
+ */
+export const GOD_MODE_CODE = '1357';
+const GOD_MODE_KEY_GAP_MS = 1500;
 
 const ORBIT_SENSITIVITY_X = 0.0055;
 const ORBIT_SENSITIVITY_Y = 0.0042;
@@ -62,6 +73,9 @@ export class InputManager {
   private leafletQueued = false;
   private chalkQueued = false;
   private stoneQueued = false;
+  private godModeQueued = false;
+  private codeTyped = '';
+  private codeLastKeyAt = 0;
 
   // Mouse-drag orbit state
   private isDragging = false;
@@ -77,6 +91,7 @@ export class InputManager {
     moveZ: 0,
     sprint: false,
     jumpOrAction: false,
+    jumpHeld: false,
     interactJustPressed: false,
     vehicleJustPressed: false,
     radioJustPressed: false,
@@ -86,6 +101,7 @@ export class InputManager {
     leafletJustPressed: false,
     chalkJustPressed: false,
     stoneJustPressed: false,
+    godModeToggled: false,
     orbitDeltaX: 0,
     orbitDeltaY: 0,
   };
@@ -171,6 +187,7 @@ export class InputManager {
     this.snapshot.moveZ = moveZ;
     this.snapshot.sprint = this.isDirectionHeld('sprint') || this.touchSprintLatched;
     this.snapshot.jumpOrAction = this.jumpOrActionQueued;
+    this.snapshot.jumpHeld = this.keysHeld.has('Space');
     this.snapshot.interactJustPressed = this.interactQueued;
     this.snapshot.vehicleJustPressed = this.vehicleQueued;
     this.snapshot.radioJustPressed = this.radioQueued;
@@ -180,6 +197,7 @@ export class InputManager {
     this.snapshot.leafletJustPressed = this.leafletQueued;
     this.snapshot.chalkJustPressed = this.chalkQueued;
     this.snapshot.stoneJustPressed = this.stoneQueued;
+    this.snapshot.godModeToggled = this.godModeQueued;
     this.snapshot.orbitDeltaX = clamp(
       this.orbitDeltaX,
       -MAX_ORBIT_DELTA_PER_FRAME,
@@ -202,6 +220,7 @@ export class InputManager {
     this.leafletQueued = false;
     this.chalkQueued = false;
     this.stoneQueued = false;
+    this.godModeQueued = false;
     this.orbitDeltaX = 0;
     this.orbitDeltaY = 0;
 
@@ -246,6 +265,8 @@ export class InputManager {
     this.leafletQueued = false;
     this.chalkQueued = false;
     this.stoneQueued = false;
+    this.godModeQueued = false;
+    this.codeTyped = '';
     this.isDragging = false;
     this.activePointerId = null;
     this.orbitDeltaX = 0;
@@ -341,8 +362,18 @@ export class InputManager {
       return;
     }
 
+    if (code === 'Space' || keyLower === ' ') {
+      this.keysHeld.add('Space');
+    }
+
     // Ignore OS key-repeat for single-frame edge actions (E06)
     if (e.repeat) {
+      return;
+    }
+
+    const digit = /^(?:Digit|Numpad)([0-9])$/.exec(code)?.[1] ?? (/^[0-9]$/.test(keyLower) ? keyLower : null);
+    if (digit !== null) {
+      this.typeCodeDigit(digit);
       return;
     }
 
@@ -367,9 +398,23 @@ export class InputManager {
     }
   };
 
+  private typeCodeDigit(digit: string): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - this.codeLastKeyAt > GOD_MODE_KEY_GAP_MS) this.codeTyped = '';
+    this.codeLastKeyAt = now;
+    this.codeTyped = (this.codeTyped + digit).slice(-GOD_MODE_CODE.length);
+    if (this.codeTyped === GOD_MODE_CODE) {
+      this.godModeQueued = true;
+      this.codeTyped = '';
+    }
+  }
+
   private readonly handleKeyUp = (e: KeyboardEvent): void => {
     const code = e.code;
     const keyLower = e.key ? e.key.toLowerCase() : '';
+    if (code === 'Space' || keyLower === ' ') {
+      this.keysHeld.delete('Space');
+    }
     const moveToken = this.mapMovementToken(code, keyLower);
     if (moveToken !== null) {
       this.keysHeld.delete(moveToken);

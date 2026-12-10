@@ -4,6 +4,7 @@ import type { InputSnapshot } from '../../core/input';
 import {
   type CityLayout,
   WORLD_PLAYABLE_LIMIT,
+  findNearestSafePoint,
   isPointInSolidBuilding,
   resolveCircleAABB,
 } from '../cityData';
@@ -17,6 +18,10 @@ const ACCEL_RATE = 14.0;
 const DECEL_RATE = 16.0;
 const JUMP_IMPULSE = 5.4;
 const GRAVITY = 16.5;
+/** Secret god mode: fly anywhere, through walls. */
+const FLY_SPEED = 20.0;
+const FLY_CLIMB_SPEED = 11.0;
+const FLY_MAX_HEIGHT = 140;
 
 const CAM_FOOT_DIST = 9.0;
 const CAM_FOOT_PITCH = 0.34;
@@ -102,6 +107,8 @@ export class PlayerController {
   private velZ = 0;
   private jumpHeight = 0;
   private jumpVel = 0;
+  private godMode = false;
+  private flyHeight = 0;
   private walkPhase = 0;
   private waveTimer = 0;
   private waveKind: 'megaphone' | 'placard' = 'placard';
@@ -226,8 +233,35 @@ export class PlayerController {
     this.velZ = 0;
     this.jumpHeight = 0;
     this.jumpVel = 0;
+    this.flyHeight = 0;
     this.camInitialized = false;
     this.syncMeshTransform();
+  }
+
+  /**
+   * Secret god mode: WASD flies at speed straight through buildings, Space climbs and
+   * Shift descends. Turning it off drops the player out of any building they are in and
+   * lets them fall back to the street.
+   */
+  setGodMode(on: boolean, activeAlert: AlertStars = 0): void {
+    if (this.godMode === on) return;
+    this.godMode = on;
+    if (on) {
+      this.flyHeight = this.jumpHeight;
+      this.jumpHeight = 0;
+      this.jumpVel = 0;
+    } else {
+      const safe = findNearestSafePoint(this.position.x, this.position.z, PLAYER_RADIUS, activeAlert);
+      this.position.x = safe.x;
+      this.position.z = safe.z;
+      this.jumpHeight = this.flyHeight;
+      this.jumpVel = 0;
+      this.flyHeight = 0;
+    }
+  }
+
+  isGodMode(): boolean {
+    return this.godMode;
   }
 
   setVisible(visible: boolean): void {
@@ -273,6 +307,7 @@ export class PlayerController {
       this.velZ = 0;
       this.jumpHeight = 0;
       this.jumpVel = 0;
+      this.flyHeight = 0;
       camTargetHeading = followTarget.heading;
       moveSpeed = Math.abs(followTarget.speed);
       isMoving = moveSpeed > 0.4;
@@ -344,7 +379,8 @@ export class PlayerController {
         wishZ /= wishMag;
       }
 
-      const topSpeed = input.sprint ? SPRINT_SPEED : WALK_SPEED;
+      // In god mode Shift means "descend", so flying has one fast speed
+      const topSpeed = this.godMode ? FLY_SPEED : input.sprint ? SPRINT_SPEED : WALK_SPEED;
       const targetVx = wishX * topSpeed;
       const targetVz = wishZ * topSpeed;
       const blendRate = wishMag > 0.05 ? ACCEL_RATE : DECEL_RATE;
@@ -362,16 +398,22 @@ export class PlayerController {
       const nextX = prevX + this.velX * safeDt;
       const nextZ = prevZ + this.velZ * safeDt;
 
-      const resolved = resolveCircleAABB(
-        prevX,
-        prevZ,
-        nextX,
-        nextZ,
-        PLAYER_RADIUS,
-        activeAlert,
-      );
-      this.position.x = resolved.x;
-      this.position.z = resolved.z;
+      if (this.godMode) {
+        // Straight through walls, but still inside the city
+        this.position.x = clamp(nextX, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+        this.position.z = clamp(nextZ, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+      } else {
+        const resolved = resolveCircleAABB(
+          prevX,
+          prevZ,
+          nextX,
+          nextZ,
+          PLAYER_RADIUS,
+          activeAlert,
+        );
+        this.position.x = resolved.x;
+        this.position.z = resolved.z;
+      }
 
       moveSpeed = Math.hypot(this.velX, this.velZ);
       isMoving = moveSpeed > 0.35;
@@ -383,8 +425,15 @@ export class PlayerController {
         camTargetHeading = this.heading;
       }
 
+      // God mode: Space climbs, Shift descends
+      if (this.godMode) {
+        const climb = (input.jumpHeld ? 1 : 0) - (input.sprint ? 1 : 0);
+        this.flyHeight = clamp(this.flyHeight + climb * FLY_CLIMB_SPEED * safeDt, 0, FLY_MAX_HEIGHT);
+      }
+      const airborne = this.flyHeight > 0.3;
+
       // Hop / Jump arc
-      if (input.jumpOrAction && this.jumpHeight <= 0.001) {
+      if (!this.godMode && input.jumpOrAction && this.jumpHeight <= 0.001) {
         this.jumpVel = JUMP_IMPULSE;
       }
       if (this.jumpHeight > 0 || this.jumpVel > 0) {
@@ -397,7 +446,21 @@ export class PlayerController {
       }
 
       // Limb swing & stride bob
-      if (isMoving) {
+      if (airborne) {
+        // Flying pose: legs trailing, arms reaching ahead when moving, held out when hovering
+        const k = 1 - Math.exp(-8 * safeDt);
+        const legs = isMoving ? 0.38 : 0.12;
+        const arms = isMoving ? -2.75 : -0.35;
+        this.leftLegPivot.rotation.x += (legs - this.leftLegPivot.rotation.x) * k;
+        this.rightLegPivot.rotation.x += (legs + 0.12 - this.rightLegPivot.rotation.x) * k;
+        this.leftArmPivot.rotation.x += (arms - this.leftArmPivot.rotation.x) * k;
+        if (this.waveTimer <= 0) {
+          this.rightArmPivot.rotation.x += (arms - this.rightArmPivot.rotation.x) * k;
+          this.rightArmPivot.rotation.z *= 1 - k;
+        }
+        this.walkPhase += safeDt * 2.2;
+        this.bodyGroup.position.y = this.flyHeight + Math.sin(this.walkPhase) * 0.08;
+      } else if (isMoving) {
         const prevStride = Math.floor(this.walkPhase / Math.PI);
         this.walkPhase += safeDt * (moveSpeed * 1.42);
         if (Math.floor(this.walkPhase / Math.PI) !== prevStride && this.jumpHeight <= 0.02) {
@@ -413,7 +476,7 @@ export class PlayerController {
           this.rightArmPivot.rotation.z = 0;
         }
         const bob = Math.abs(Math.cos(this.walkPhase)) * 0.06;
-        this.bodyGroup.position.y = this.jumpHeight + bob;
+        this.bodyGroup.position.y = this.jumpHeight + this.flyHeight + bob;
       } else {
         const decay = 1 - Math.exp(-12 * safeDt);
         this.leftLegPivot.rotation.x *= 1 - decay;
@@ -423,7 +486,7 @@ export class PlayerController {
           this.rightArmPivot.rotation.x *= 1 - decay;
           this.rightArmPivot.rotation.z *= 1 - decay;
         }
-        this.bodyGroup.position.y = this.jumpHeight;
+        this.bodyGroup.position.y = this.jumpHeight + this.flyHeight;
       }
     }
 
@@ -471,7 +534,7 @@ export class PlayerController {
         : CAM_FOOT_DIST + (input.sprint && isMoving ? 0.9 : 0)) * this.camZoomScale;
     this.currentCamDist += (desiredDist - this.currentCamDist) * Math.min(1, safeDt * 5.0);
 
-    const lookY = followTarget ? 2.05 : 1.58 + this.jumpHeight * 0.45;
+    const lookY = followTarget ? 2.05 : 1.58 + this.jumpHeight * 0.45 + this.flyHeight;
     // Grand-march zoom also lifts the camera a little so the whole procession is visible
     const pitch = this.camPitch + (this.camZoomScale - 1) * 0.6;
 
@@ -480,7 +543,8 @@ export class PlayerController {
     const dirX = -Math.sin(this.camYaw);
     const dirZ = -Math.cos(this.camYaw);
     let freeFrac = 1;
-    for (let i = 1; i <= CAM_COLLISION_SAMPLES; i += 1) {
+    // In god mode the camera follows straight through walls, like the player
+    for (let i = 1; i <= (this.godMode ? 0 : CAM_COLLISION_SAMPLES); i += 1) {
       const f = i / CAM_COLLISION_SAMPLES;
       const sx = this.position.x + dirX * fullHoriz * f;
       const sz = this.position.z + dirZ * fullHoriz * f;
