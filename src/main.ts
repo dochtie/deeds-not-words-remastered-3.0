@@ -1900,18 +1900,40 @@ function bootstrap(): void {
           }
 
           if (focusTarget) {
-            const desiredX =
+            let desiredX =
               focusTarget.heading !== undefined
                 ? focusTarget.x - Math.sin(focusTarget.heading) * focusTarget.dist
                 : focusTarget.x + Math.cos(hostSpectatorAngle) * focusTarget.dist;
-            const desiredZ =
+            let desiredZ =
               focusTarget.heading !== undefined
                 ? focusTarget.z - Math.cos(focusTarget.heading) * focusTarget.dist
                 : focusTarget.z + Math.sin(hostSpectatorAngle) * focusTarget.dist;
+            let desiredY = focusTarget.height;
+            // Keep the camera out of buildings and monuments. Wide orbiting shots rise above
+            // the rooftops first; otherwise the camera stops short of the first building on
+            // the line from the target to the camera.
+            let clear = 1;
+            if (focusTarget.heading === undefined) {
+              // A wide shot's target (e.g. the middle of the class) can sit inside a block,
+              // so only the camera itself must be clear of buildings.
+              for (const lift of [1, 1.4, 1.9, 2.6]) {
+                desiredY = focusTarget.height * lift;
+                if (!isInsideBuildingVolume(desiredX, desiredY, desiredZ)) break;
+              }
+            } else {
+              clear = hostCameraClearFraction(focusTarget.x, focusTarget.z, desiredX, desiredY, desiredZ);
+            }
+            if (clear < 1) {
+              desiredX = focusTarget.x + (desiredX - focusTarget.x) * clear;
+              desiredZ = focusTarget.z + (desiredZ - focusTarget.z) * clear;
+              desiredY = HOST_CAM_LOOK_HEIGHT + (desiredY - HOST_CAM_LOOK_HEIGHT) * clear;
+              // Snap in rather than glide through the wall
+              camera.position.set(desiredX, desiredY, desiredZ);
+            }
             camera.position.x += (desiredX - camera.position.x) * smoothLerp;
-            camera.position.y += (focusTarget.height - camera.position.y) * smoothLerp;
+            camera.position.y += (desiredY - camera.position.y) * smoothLerp;
             camera.position.z += (desiredZ - camera.position.z) * smoothLerp;
-            camera.lookAt(focusTarget.x, 2.2, focusTarget.z);
+            camera.lookAt(focusTarget.x, HOST_CAM_LOOK_HEIGHT, focusTarget.z);
           } else {
             const radius = 165;
             const desiredX = Math.cos(hostSpectatorAngle) * radius;
@@ -2921,6 +2943,47 @@ function bootstrap(): void {
   };
 
   requestAnimationFrame(tick);
+}
+
+/** Height the host's 3D camera looks at above a pupil or objective. */
+const HOST_CAM_LOOK_HEIGHT = 2.2;
+
+/**
+ * How far along the line from a target (at look height) to a camera position the view
+ * stays clear of buildings, as a fraction (1 = all clear). Roofs count, so a camera
+ * above the rooftops is never pulled in. Never returns less than ~5 m from the target.
+ */
+const HOST_CAM_WALL_MARGIN = 1.2;
+const HOST_CAM_ROOF_MARGIN = 2.5;
+
+/** True when a point is inside a building or monument (including just above its roof). */
+function isInsideBuildingVolume(x: number, y: number, z: number): boolean {
+  for (const b of CITY_LAYOUT.buildings) {
+    if (
+      y < b.height + HOST_CAM_ROOF_MARGIN &&
+      x > b.minX - HOST_CAM_WALL_MARGIN &&
+      x < b.maxX + HOST_CAM_WALL_MARGIN &&
+      z > b.minZ - HOST_CAM_WALL_MARGIN &&
+      z < b.maxZ + HOST_CAM_WALL_MARGIN
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hostCameraClearFraction(tx: number, tz: number, cx: number, cy: number, cz: number): number {
+  const SAMPLES = 24;
+  const len = Math.hypot(cx - tx, cy - HOST_CAM_LOOK_HEIGHT, cz - tz);
+  const minFrac = Math.min(1, 5 / Math.max(0.01, len));
+  for (let i = 1; i <= SAMPLES; i += 1) {
+    const f = i / SAMPLES;
+    const x = tx + (cx - tx) * f;
+    const y = HOST_CAM_LOOK_HEIGHT + (cy - HOST_CAM_LOOK_HEIGHT) * f;
+    const z = tz + (cz - tz) * f;
+    if (isInsideBuildingVolume(x, y, z)) return Math.max(minFrac, (i - 1) / SAMPLES);
+  }
+  return 1;
 }
 
 // v2.2 Offline play: cache the game on the Chromebook after the first visit (production builds only)
