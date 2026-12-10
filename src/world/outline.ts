@@ -132,6 +132,17 @@ export function attachGroupOutlines(
   }
 }
 
+/**
+ * Registers an outline made elsewhere (e.g. the storybook characters' rigged hull) so it
+ * follows the outline setting. With a source InstancedMesh it also mirrors its count and
+ * visibility.
+ */
+export function registerOutline(outline: THREE.Object3D, source?: THREE.Object3D): void {
+  if (source) outline.userData.outlineSource = source;
+  outline.visible = outlinesVisible && (source ? source.visible : true);
+  registeredOutlines.push(outline);
+}
+
 /** Turns every registered outline on or off (Smooth graphics mode switches them off). */
 export function setOutlinesEnabled(enabled: boolean): void {
   outlinesVisible = enabled;

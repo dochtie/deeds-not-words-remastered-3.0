@@ -1,15 +1,8 @@
 import * as THREE from 'three';
 
 export interface ProceduralTextureSet {
-  cobblestone: THREE.CanvasTexture;
-  pavement: THREE.CanvasTexture;
   chalkSlogan: THREE.CanvasTexture;
   tramRail: THREE.CanvasTexture;
-  sandstone: THREE.CanvasTexture;
-  redBrick: THREE.CanvasTexture;
-  shopfront: THREE.CanvasTexture;
-  slateRoof: THREE.CanvasTexture;
-  gardenGrass: THREE.CanvasTexture;
   bunting: THREE.CanvasTexture;
   posterVotes: THREE.Texture;
   dispose(): void;
@@ -118,214 +111,6 @@ function createTramRailCanvas(): HTMLCanvasElement {
   return canvas;
 }
 
-function createSandstoneCanvas(): HTMLCanvasElement {
-  const size = 256;
-  const [canvas, ctx] = makeCanvas(size, size);
-  ctx.fillStyle = '#cbb38a';
-  ctx.fillRect(0, 0, size, size);
-
-  // Scottish Craigleith ashlar sandstone courses
-  const rows = 12;
-  const cols = 4;
-  const rowH = size / rows;
-  const colW = size / cols;
-  for (let r = 0; r < rows; r += 1) {
-    const offset = (r % 2) * (colW * 0.5);
-    for (let c = -1; c <= cols; c += 1) {
-      const h = hash2d(c + 29, r + 5);
-      const shade = Math.round(196 + h * 26);
-      ctx.fillStyle = `rgb(${shade}, ${Math.round(shade * 0.88)}, ${Math.round(shade * 0.67)})`;
-      ctx.fillRect(c * colW + offset + 1, r * rowH + 1, colW - 2, rowH - 2);
-    }
-  }
-
-  // Decorative stone string-course band
-  ctx.fillStyle = '#b4986c';
-  ctx.fillRect(0, 118, size, 10);
-  ctx.fillStyle = '#e5d4b1';
-  ctx.fillRect(0, 116, size, 3);
-
-  // Two rows of Edwardian sash windows with warm interior gaslight
-  const winCols = [34, 108, 182];
-  const winRows = [26, 146];
-  for (const wy of winRows) {
-    for (const wx of winCols) {
-      // Stone lintel & sill
-      ctx.fillStyle = '#e6d7b8';
-      ctx.fillRect(wx - 5, wy - 8, 50, 8);
-      ctx.fillRect(wx - 4, wy + 72, 48, 7);
-      // Dark timber frame
-      ctx.fillStyle = '#2b2421';
-      ctx.fillRect(wx, wy, 40, 72);
-      // Warm amber gaslit panes
-      const lit = hash2d(wx, wy) > 0.22;
-      ctx.fillStyle = lit ? '#f2c777' : '#4a5568';
-      ctx.fillRect(wx + 4, wy + 4, 32, 64);
-      if (lit) {
-        ctx.fillStyle = 'rgba(255, 245, 205, 0.45)';
-        ctx.fillRect(wx + 6, wy + 6, 12, 26);
-      }
-      // Sash mullions
-      ctx.fillStyle = '#2b2421';
-      ctx.fillRect(wx + 19, wy, 3, 72);
-      ctx.fillRect(wx, wy + 34, 40, 4);
-    }
-  }
-  return canvas;
-}
-
-function createRedBrickCanvas(): HTMLCanvasElement {
-  const size = 256;
-  const [canvas, ctx] = makeCanvas(size, size);
-  ctx.fillStyle = '#6f5c52';
-  ctx.fillRect(0, 0, size, size);
-
-  const rows = 20;
-  const cols = 8;
-  const rowH = size / rows;
-  const colW = size / cols;
-
-  for (let r = 0; r < rows; r += 1) {
-    const offset = (r % 2) * (colW * 0.5);
-    for (let c = -1; c <= cols; c += 1) {
-      const h = hash2d(c + 41, r + 17);
-      const red = Math.round(138 + h * 36);
-      const grn = Math.round(52 + h * 20);
-      const blu = Math.round(38 + h * 16);
-      ctx.fillStyle = `rgb(${red}, ${grn}, ${blu})`;
-      ctx.fillRect(c * colW + offset + 1, r * rowH + 1, colW - 2, rowH - 2);
-    }
-  }
-
-  // Cream sandstone belt course
-  ctx.fillStyle = '#dfd0b3';
-  ctx.fillRect(0, 120, size, 9);
-
-  // Industrial Victorian arched windows
-  const winCols = [34, 108, 182];
-  const winRows = [28, 148];
-  for (const wy of winRows) {
-    for (const wx of winCols) {
-      ctx.fillStyle = '#e2d3b8';
-      ctx.fillRect(wx - 4, wy - 7, 48, 7);
-      ctx.fillRect(wx - 4, wy + 70, 48, 6);
-      ctx.fillStyle = '#251c1c';
-      ctx.fillRect(wx, wy, 40, 70);
-      const lit = hash2d(wx + 3, wy + 9) > 0.25;
-      ctx.fillStyle = lit ? '#f0be6e' : '#3d4756';
-      ctx.fillRect(wx + 4, wy + 4, 32, 62);
-      ctx.fillStyle = '#251c1c';
-      ctx.fillRect(wx + 19, wy, 3, 70);
-      ctx.fillRect(wx, wy + 24, 40, 3);
-      ctx.fillRect(wx, wy + 46, 40, 3);
-    }
-  }
-  return canvas;
-}
-
-function createShopfrontCanvas(): HTMLCanvasElement {
-  const size = 256;
-  const [canvas, ctx] = makeCanvas(size, size);
-
-  // Upper half: warm cream Edwardian plaster & sash windows
-  ctx.fillStyle = '#dec9a4';
-  ctx.fillRect(0, 0, size, 128);
-  for (const wx of [28, 106, 184]) {
-    ctx.fillStyle = '#26211e';
-    ctx.fillRect(wx, 20, 44, 76);
-    ctx.fillStyle = '#f3ca7d';
-    ctx.fillRect(wx + 4, 24, 36, 68);
-    ctx.fillStyle = '#26211e';
-    ctx.fillRect(wx + 21, 20, 3, 76);
-    ctx.fillRect(wx, 56, 44, 4);
-  }
-
-  // Timber fascia signboard (deep Edwardian bottle green with gold trim)
-  ctx.fillStyle = '#154731';
-  ctx.fillRect(0, 114, size, 30);
-  ctx.fillStyle = '#f0b429';
-  ctx.fillRect(0, 114, size, 3);
-  ctx.fillRect(0, 141, size, 3);
-  ctx.fillStyle = '#faf8f2';
-  ctx.font = 'bold 14px Georgia, serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('TEA ROOMS & BOOKSELLERS', size / 2, 134);
-
-  // Striped Edwardian awning
-  const stripeW = 16;
-  for (let x = 0; x < size; x += stripeW) {
-    ctx.fillStyle = (x / stripeW) % 2 === 0 ? '#6a1b9a' : '#faf8f2';
-    ctx.fillRect(x, 144, stripeW, 22);
-  }
-  ctx.fillStyle = '#1b7a43';
-  ctx.fillRect(0, 163, size, 5);
-
-  // Ground-floor glowing shop display bays & timber pilasters
-  ctx.fillStyle = '#1d362a';
-  ctx.fillRect(0, 168, size, 88);
-  for (const bx of [16, 142]) {
-    ctx.fillStyle = '#ffe099';
-    ctx.fillRect(bx, 176, 98, 68);
-    ctx.fillStyle = 'rgba(255, 250, 228, 0.42)';
-    ctx.fillRect(bx + 6, 180, 34, 60);
-    ctx.strokeStyle = '#1d362a';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(bx, 176, 98, 68);
-    ctx.beginPath();
-    ctx.moveTo(bx + 49, 176);
-    ctx.lineTo(bx + 49, 244);
-    ctx.stroke();
-  }
-  return canvas;
-}
-
-function createSlateRoofCanvas(): HTMLCanvasElement {
-  const size = 256;
-  const [canvas, ctx] = makeCanvas(size, size);
-  ctx.fillStyle = '#363f4c';
-  ctx.fillRect(0, 0, size, size);
-
-  const rows = 16;
-  const cols = 8;
-  const rowH = size / rows;
-  const colW = size / cols;
-  for (let r = 0; r < rows; r += 1) {
-    const offset = (r % 2) * (colW * 0.5);
-    for (let c = -1; c <= cols; c += 1) {
-      const h = hash2d(c + 3, r + 19);
-      const base = Math.round(58 + h * 26);
-      ctx.fillStyle = `rgb(${base}, ${Math.round(base * 1.1)}, ${Math.round(base * 1.28)})`;
-      ctx.fillRect(c * colW + offset + 1, r * rowH + 1, colW - 2, rowH - 2);
-      ctx.fillStyle = 'rgba(18, 22, 28, 0.35)';
-      ctx.fillRect(c * colW + offset, (r + 1) * rowH - 2, colW, 2);
-    }
-  }
-  return canvas;
-}
-
-function createGardenGrassCanvas(): HTMLCanvasElement {
-  const size = 256;
-  const [canvas, ctx] = makeCanvas(size, size);
-  ctx.fillStyle = '#477a42';
-  ctx.fillRect(0, 0, size, size);
-
-  // Soft Edwardian park lawn mowing bands
-  for (let x = 0; x < size; x += 32) {
-    ctx.fillStyle = (x / 32) % 2 === 0 ? 'rgba(98, 152, 78, 0.25)' : 'rgba(42, 82, 42, 0.2)';
-    ctx.fillRect(x, 0, 32, size);
-  }
-
-  // Fine botanical grass & clover speckles
-  for (let i = 0; i < 650; i += 1) {
-    const x = hash2d(i, 1) * size;
-    const y = hash2d(i, 2) * size;
-    const tone = hash2d(i, 3);
-    ctx.fillStyle = tone > 0.65 ? '#6ba353' : tone > 0.25 ? '#3b6a37' : '#80b564';
-    ctx.fillRect(x, y, 3, 5);
-  }
-  return canvas;
-}
-
 function createBuntingCanvas(): HTMLCanvasElement {
   const width = 256;
   const height = 128;
@@ -420,51 +205,6 @@ function createPosterFallbackCanvas(): HTMLCanvasElement {
   return canvas;
 }
 
-function createFlagstonePavementCanvas(): HTMLCanvasElement {
-  const size = 128;
-  const [canvas, ctx] = makeCanvas(size, size);
-  // Warm Edinburgh ashlar flagstone mortar base
-  ctx.fillStyle = '#8b7e6b';
-  ctx.fillRect(0, 0, size, size);
-
-  const rows = 4;
-  const cols = 2;
-  const rowH = size / rows;
-  const colW = size / cols;
-
-  for (let r = 0; r < rows; r += 1) {
-    const offset = (r % 2) * (colW * 0.5);
-    for (let c = -1; c <= cols; c += 1) {
-      const h = hash2d(c + 53, r + 31);
-      const x = c * colW + offset + 1.5;
-      const y = r * rowH + 1.5;
-      const w = colW - 3;
-      const bh = rowH - 3;
-
-      const base = Math.round(176 + h * 26);
-      const warm = Math.round(base * 0.93);
-      const cool = Math.round(base * 0.8);
-      ctx.fillStyle = `rgb(${base}, ${warm}, ${cool})`;
-      ctx.fillRect(x, y, w, bh);
-
-      // Subtle sunlit stone top bevel & weathered edge
-      ctx.fillStyle = `rgba(255, 246, 224, ${0.14 + h * 0.08})`;
-      ctx.fillRect(x + 1, y + 1, w - 2, 1.5);
-      ctx.fillStyle = 'rgba(72, 62, 50, 0.14)';
-      ctx.fillRect(x + 1, y + bh - 1.5, w - 2, 1.5);
-    }
-  }
-
-  // Fine sandstone mineral grain speckles
-  for (let i = 0; i < 90; i += 1) {
-    const x = hash2d(i, 11) * size;
-    const y = hash2d(i, 19) * size;
-    ctx.fillStyle = hash2d(i, 23) > 0.5 ? 'rgba(255,250,235,0.12)' : 'rgba(60,52,44,0.12)';
-    ctx.fillRect(x, y, 2, 2);
-  }
-  return canvas;
-}
-
 function createChalkSloganCanvas(): HTMLCanvasElement {
   const w = 512;
   const h = 192;
@@ -498,16 +238,8 @@ function createChalkSloganCanvas(): HTMLCanvasElement {
 }
 
 export function createProceduralTextures(): ProceduralTextureSet {
-  const cobblestone = finalizeTexture(createCobblestoneCanvas(), 1, 1, true);
-  const pavement = finalizeTexture(createFlagstonePavementCanvas(), 72, 72, true);
-  pavement.anisotropy = 1;
   const chalkSlogan = finalizeTexture(createChalkSloganCanvas(), 1, 1, false);
   const tramRail = finalizeTexture(createTramRailCanvas(), 1, 1, true);
-  const sandstone = finalizeTexture(createSandstoneCanvas(), 2, 2, true);
-  const redBrick = finalizeTexture(createRedBrickCanvas(), 2, 2, true);
-  const shopfront = finalizeTexture(createShopfrontCanvas(), 2, 1, true);
-  const slateRoof = finalizeTexture(createSlateRoofCanvas(), 2, 2, true);
-  const gardenGrass = finalizeTexture(createGardenGrassCanvas(), 6, 6, true);
   const bunting = finalizeTexture(createBuntingCanvas(), 4, 1, true);
 
   // Immediate procedural fallback canvas that upgrades cleanly when ./assets/art/poster_votes.png loads
@@ -534,28 +266,14 @@ export function createProceduralTextures(): ProceduralTextureSet {
   }
 
   return {
-    cobblestone,
-    pavement,
     chalkSlogan,
     tramRail,
-    sandstone,
-    redBrick,
-    shopfront,
-    slateRoof,
-    gardenGrass,
     bunting,
     posterVotes,
     dispose() {
       disposed = true;
-      cobblestone.dispose();
-      pavement.dispose();
       chalkSlogan.dispose();
       tramRail.dispose();
-      sandstone.dispose();
-      redBrick.dispose();
-      shopfront.dispose();
-      slateRoof.dispose();
-      gardenGrass.dispose();
       bunting.dispose();
       posterVotes.dispose();
     },

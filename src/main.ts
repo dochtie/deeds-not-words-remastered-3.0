@@ -37,6 +37,7 @@ import { GameStore } from './state/store';
 import { MissionDirector } from './core/missionDirector';
 
 import { createProceduralTextures } from './world/textures';
+import { PaintedTextures } from './world/paintedTextures';
 import { buildEdwardianCity } from './world/cityBuilder';
 import { createWorldMarkers } from './world/markers';
 import { ParticleSystem } from './world/particles';
@@ -239,7 +240,8 @@ function bootstrap(): void {
   // 3. Build 3D World (M2) & Entities (M3)
   // Note: city.root already contains golden-hour HemisphereLight + DirectionalLight
   const textures = createProceduralTextures();
-  const city = buildEdwardianCity(CITY_LAYOUT, textures);
+  const painted = new PaintedTextures();
+  const city = buildEdwardianCity(CITY_LAYOUT, textures, painted);
   const markers = createWorldMarkers(CITY_LAYOUT);
   const particles = new ParticleSystem(textures.chalkSlogan);
 
@@ -247,7 +249,7 @@ function bootstrap(): void {
   const vehicles = new VehicleManager(CITY_LAYOUT);
   const npcs = new NpcManager(CITY_LAYOUT);
   const streetEvents = new StreetEventDirector();
-  const interiors = new IndoorSceneManager();
+  const interiors = new IndoorSceneManager(painted);
 
   scene.add(
     city.root,
@@ -258,6 +260,11 @@ function bootstrap(): void {
     vehicles.root,
     npcs.root,
   );
+
+  // Dev server only: lets tools/preview scripts inspect the scene (draw-call audits)
+  if (import.meta.env.DEV) {
+    (window as unknown as Record<string, unknown>).__dnwDebug = { scene, camera, getRenderer: () => renderer };
+  }
 
   const timingBar = new TimingBarOverlay(document.getElementById('app') ?? document.body);
   const stepChallenge = new StepChallengeOverlay(document.getElementById('app') ?? document.body, {
@@ -285,6 +292,14 @@ function bootstrap(): void {
   let tabHidden = typeof document !== 'undefined' ? document.hidden : false;
   let lastDrawCalls = 0;
   let currentFps = 60;
+  // Teacher check on a classroom Chromebook: add ?fps to the address for a frame counter
+  const fpsOverlay = new URLSearchParams(window.location.search).has('fps') ? document.createElement('div') : null;
+  if (fpsOverlay) {
+    fpsOverlay.setAttribute('aria-hidden', 'true');
+    fpsOverlay.style.cssText =
+      'position:fixed;left:8px;top:8px;z-index:9999;padding:4px 8px;border-radius:6px;background:rgba(20,16,24,.75);color:#fff;font:600 13px/1.2 system-ui,sans-serif;pointer-events:none';
+    document.body.appendChild(fpsOverlay);
+  }
   let fpsFrameCount = 0;
   let fpsWindowStart = performance.now();
   let lastFrameTime = performance.now();
@@ -1318,6 +1333,9 @@ function bootstrap(): void {
       currentFps = Math.round(fpsFrameCount / fpsElapsed);
       fpsFrameCount = 0;
       fpsWindowStart = now;
+      if (fpsOverlay) {
+        fpsOverlay.textContent = `${currentFps} fps · ${lastDrawCalls} draws · ×${(renderer?.getPixelRatio() ?? 1).toFixed(2)}`;
+      }
     }
 
     // Always poll input every frame to drain edge flags cleanly even during modals
@@ -1635,6 +1653,7 @@ function bootstrap(): void {
 
     // Update NPCs (140 Citizens, Bobbies, Inspector MacLeod, Black Marias, Grand March)
     const stateBeforeNpcs = store.getState();
+    npcs.setViewCamera(camera);
     const npcRes = npcs.update(
       dt,
       player.position,

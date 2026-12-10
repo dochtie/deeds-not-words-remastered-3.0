@@ -6,7 +6,7 @@
  * - Built game files (assets/*-hash.js|css): cache first (their names change every release).
  * - Art, icons & other files: served from cache, refreshed in the background.
  */
-const CACHE = 'dnw-1909-v2.2';
+const CACHE = 'dnw-1909-v2.3';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 const ART = [
   './assets/art/title_splash.webp',
@@ -16,6 +16,8 @@ const ART = [
   './assets/art/portrait_macleod.webp',
   './assets/art/portrait_mr_williams.webp',
   './assets/art/poster_votes.png',
+  './assets/models/scott_monument.glb',
+  './assets/models/bandstand_gazebo.glb',
 ];
 
 self.addEventListener('install', (event) => {
