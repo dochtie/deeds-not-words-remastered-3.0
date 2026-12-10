@@ -6,6 +6,7 @@ import {
 } from '../../src/multiplayer/protocol';
 import {
   decideJoin,
+  HOST_GRACE_MS,
   HostAttemptLimiter,
   passwordsMatch,
   type HostPasswordCheck,
@@ -15,9 +16,11 @@ interface Env {
   CLASSROOM_ROOMS: DurableObjectNamespace;
   /** Teacher password for hosting. A Worker secret: never in the repo. */
   HOST_PASSWORD?: string;
+  /** Optional override of how long a game waits for its teacher (local testing). */
+  HOST_GRACE_SECONDS?: string;
 }
 
-/** Every Room Code goes to this one Durable Object: one class game at a time. */
+/** Every Room Code goes to this one Durable Object, which runs up to MAX_CLASS_GAMES games. */
 const CLASSROOM_OBJECT_NAME = 'classroom';
 
 /** Pause before answering a wrong host password, to slow down guessing. */
@@ -27,6 +30,19 @@ interface AttachedClient {
   socket: WebSocket;
   playerId: string | null;
   isHost: boolean;
+  /** The game this socket joined, once it has. */
+  game: ClassGame | null;
+}
+
+/** One running class game: its Room Code, engine, players and timers. */
+interface ClassGame {
+  roomCode: string;
+  engine: ClassroomRoomEngine;
+  clients: Set<AttachedClient>;
+  tickHandle: ReturnType<typeof setInterval> | null;
+  lastTickMs: number;
+  /** Counts down while the game has no teacher connected. */
+  hostGoneTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -80,10 +96,8 @@ export default {
 export class ClassroomRoomDO {
   private readonly env: Env;
   private readonly hostAttempts = new HostAttemptLimiter();
-  private engine: ClassroomRoomEngine | null = null;
-  private clients = new Map<WebSocket, AttachedClient>();
-  private tickHandle: ReturnType<typeof setInterval> | null = null;
-  private lastTickMs = Date.now();
+  private readonly games = new Map<string, ClassGame>();
+  private readonly sockets = new Map<WebSocket, AttachedClient>();
 
   constructor(_state: DurableObjectState, env: Env) {
     this.env = env;
@@ -104,8 +118,9 @@ export class ClassroomRoomDO {
       socket: serverSocket,
       playerId: null,
       isHost: false,
+      game: null,
     };
-    this.clients.set(serverSocket, meta);
+    this.sockets.set(serverSocket, meta);
 
     serverSocket.addEventListener('message', (event) => {
       if (typeof event.data !== 'string') return;
@@ -123,24 +138,16 @@ export class ClassroomRoomDO {
       }
     });
 
-    const cleanup = () => {
-      // Already removed (e.g. its game was ended): its player id means nothing to the new game.
-      if (!this.clients.delete(serverSocket)) return;
-      if (meta.playerId && this.engine) {
-        this.engine.leavePlayer(meta.playerId);
-      }
-      if (this.clients.size === 0) {
-        this.stopTick();
-        // Keep room fresh if everyone leaves
-        this.engine = null;
-      }
-    };
-
+    const cleanup = () => this.detach(meta);
     serverSocket.addEventListener('close', cleanup);
     serverSocket.addEventListener('error', cleanup);
 
     return new Response(null, { status: 101, webSocket: clientSocket });
   }
+
+  // ==========================================================================
+  // Joining and leaving
+  // ==========================================================================
 
   private async checkHostPassword(given: string | undefined): Promise<HostPasswordCheck> {
     const expected = this.env.HOST_PASSWORD ?? '';
@@ -157,18 +164,18 @@ export class ClassroomRoomDO {
     client: AttachedClient,
     msg: Extract<ClientMessage, { type: 'join' }>,
   ): Promise<void> {
-    if (client.playerId) return; // already joined on this socket
+    if (client.game) return; // already joined on this socket
     const roomCode = normalizeRoomCode(msg.roomCode);
     const password: HostPasswordCheck = msg.isHost
       ? await this.checkHostPassword(msg.hostPassword)
       : 'wrong';
-    if (!this.clients.has(client.socket)) return; // left while we checked
+    if (!this.sockets.has(client.socket)) return; // left while we checked
 
     const decision = decideJoin({
       isHost: msg.isHost,
       roomCode,
       password,
-      runningRoomCode: this.engine?.roomCode ?? null,
+      runningRoomCodes: [...this.games.keys()],
     });
 
     if (decision.kind === 'reject') {
@@ -177,49 +184,98 @@ export class ClassroomRoomDO {
       return;
     }
 
-    if (decision.kind === 'host' && decision.endRunningGame) {
-      this.endRunningGame(client.socket);
+    let game = this.games.get(roomCode);
+    if (!game) {
+      const created: ClassGame = {
+        roomCode,
+        engine: new ClassroomRoomEngine(roomCode, (targetId, out) => {
+          this.sendEffect(created, targetId, out);
+        }),
+        clients: new Set(),
+        tickHandle: null,
+        lastTickMs: Date.now(),
+        hostGoneTimer: null,
+      };
+      game = created;
+      this.games.set(roomCode, game);
     }
-    if (!this.engine) {
-      this.engine = new ClassroomRoomEngine(roomCode, (targetId, out) => {
-        this.sendEffect(targetId, out);
-      });
-    }
-    this.ensureTickRunning();
 
-    const engine = this.engine;
-    {
-      const joined = engine.joinPlayer({
-        name: msg.name,
-        isHost: decision.kind === 'host',
-        outfitStyle: msg.outfitStyle,
-        sashColor: msg.sashColor,
-      });
-      client.playerId = joined.playerId;
-      client.isHost = joined.isHost;
-      this.safeSend(client.socket, {
-        type: 'welcome',
-        playerId: joined.playerId,
-        isHost: joined.isHost,
-        roomCode: engine.roomCode,
-        snapshot: joined.snapshot,
-      });
-      this.broadcastSnapshot();
+    const joined = game.engine.joinPlayer({
+      name: msg.name,
+      isHost: decision.kind === 'host',
+      outfitStyle: msg.outfitStyle,
+      sashColor: msg.sashColor,
+    });
+    client.playerId = joined.playerId;
+    client.isHost = joined.isHost;
+    client.game = game;
+    game.clients.add(client);
+    if (client.isHost) this.cancelHostGoneTimer(game);
+    this.ensureTickRunning(game);
+
+    this.safeSend(client.socket, {
+      type: 'welcome',
+      playerId: joined.playerId,
+      isHost: joined.isHost,
+      roomCode: game.roomCode,
+      snapshot: joined.snapshot,
+    });
+    this.broadcastSnapshot(game);
+  }
+
+  /** A socket closed: take its player out of its game. */
+  private detach(client: AttachedClient): void {
+    if (!this.sockets.delete(client.socket)) return;
+    const game = client.game;
+    client.game = null;
+    if (!game || !game.clients.delete(client)) return;
+    if (client.playerId) game.engine.leavePlayer(client.playerId);
+
+    if (game.clients.size === 0) {
+      this.endGame(game, null);
+      return;
+    }
+    if (client.isHost && game.engine.getHostCount() === 0) {
+      this.startHostGoneTimer(game);
+    }
+    this.broadcastSnapshot(game);
+  }
+
+  /** The teacher left: end the game (and free its slot) unless they come back soon. */
+  private startHostGoneTimer(game: ClassGame): void {
+    if (game.hostGoneTimer !== null) return;
+    game.hostGoneTimer = setTimeout(() => {
+      game.hostGoneTimer = null;
+      if (this.games.get(game.roomCode) === game && game.engine.getHostCount() === 0) {
+        this.endGame(game, 'Your teacher has closed this class game. Thanks for playing!');
+      }
+    }, this.hostGraceMs());
+  }
+
+  private hostGraceMs(): number {
+    const seconds = Number(this.env.HOST_GRACE_SECONDS);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : HOST_GRACE_MS;
+  }
+
+  private cancelHostGoneTimer(game: ClassGame): void {
+    if (game.hostGoneTimer !== null) {
+      clearTimeout(game.hostGoneTimer);
+      game.hostGoneTimer = null;
     }
   }
 
-  /** The teacher opened a new Room Code: send everyone else in the old game back to the lobby. */
-  private endRunningGame(keep: WebSocket): void {
-    for (const sock of [...this.clients.keys()]) {
-      if (sock === keep) continue;
-      this.safeSend(sock, {
-        type: 'error',
-        message: 'Your teacher has started a new class game. Ask for the new Room Code.',
-      });
-      this.closeSocket(sock, 'New class game');
-      this.clients.delete(sock);
+  /** Ends a game, telling anyone still in it why, and frees its slot. */
+  private endGame(game: ClassGame, message: string | null): void {
+    if (this.games.get(game.roomCode) === game) this.games.delete(game.roomCode);
+    this.cancelHostGoneTimer(game);
+    this.stopTick(game);
+    for (const c of [...game.clients]) {
+      c.game = null;
+      this.sockets.delete(c.socket);
+      if (message) this.safeSend(c.socket, { type: 'error', message });
+      this.closeSocket(c.socket, 'Class game ended');
     }
-    this.engine = null;
+    game.clients.clear();
   }
 
   private closeSocket(sock: WebSocket, reason: string): void {
@@ -230,14 +286,19 @@ export class ClassroomRoomDO {
     }
   }
 
+  // ==========================================================================
+  // Game messages
+  // ==========================================================================
+
   private handleClientMessage(client: AttachedClient, msg: ClientMessage): void {
     if (msg.type === 'ping') {
       this.safeSend(client.socket, { type: 'pong', t: msg.t });
       return;
     }
 
-    const engine = this.engine;
-    if (!engine || !client.playerId) return;
+    const game = client.game;
+    if (!game || !client.playerId) return;
+    const engine = game.engine;
 
     switch (msg.type) {
       case 'state':
@@ -248,97 +309,91 @@ export class ClassroomRoomDO {
         break;
       case 'chant':
         engine.handleChant(client.playerId, msg.text, Date.now());
-        this.broadcastSnapshot();
+        this.broadcastSnapshot(game);
         break;
       case 'interact':
         engine.handleInteract(client.playerId, msg.nodeId);
-        this.broadcastSnapshot();
+        this.broadcastSnapshot(game);
         break;
       case 'host_start_mode':
         engine.startMode(client.playerId, msg.mode, msg.settings);
-        this.broadcastSnapshot();
+        this.broadcastSnapshot(game);
         break;
       case 'host_update_settings':
         engine.updateSettings(client.playerId, msg.settings);
-        this.broadcastSnapshot();
+        this.broadcastSnapshot(game);
         break;
       case 'host_end_round':
         engine.endRound(client.playerId);
-        this.broadcastSnapshot();
+        this.broadcastSnapshot(game);
         break;
       case 'host_add_bots':
         engine.addBots(client.playerId, msg.count);
-        this.broadcastSnapshot();
+        this.broadcastSnapshot(game);
         break;
       case 'host_clear_bots':
         engine.clearBots(client.playerId);
-        this.broadcastSnapshot();
+        this.broadcastSnapshot(game);
         break;
       case 'host_kick': {
         const kicked = engine.kickPlayer(client.playerId, msg.playerId);
         if (kicked) {
-          for (const [sock, c] of this.clients.entries()) {
+          for (const c of game.clients) {
             if (c.playerId === msg.playerId) {
-              this.safeSend(sock, { type: 'error', message: 'Removed from room by Teacher Host.' });
-              try {
-                sock.close(1000, 'Kicked by host');
-              } catch {
-                // Ignore
-              }
+              this.safeSend(c.socket, { type: 'error', message: 'Removed from room by Teacher Host.' });
+              this.closeSocket(c.socket, 'Kicked by host');
             }
           }
-          this.broadcastSnapshot();
+          this.broadcastSnapshot(game);
         }
         break;
       }
     }
   }
 
-  private ensureTickRunning(): void {
-    if (this.tickHandle !== null) return;
-    this.lastTickMs = Date.now();
-    this.tickHandle = setInterval(() => {
-      if (!this.engine || this.clients.size === 0) {
-        this.stopTick();
+  private ensureTickRunning(game: ClassGame): void {
+    if (game.tickHandle !== null) return;
+    game.lastTickMs = Date.now();
+    game.tickHandle = setInterval(() => {
+      if (this.games.get(game.roomCode) !== game || game.clients.size === 0) {
+        this.stopTick(game);
         return;
       }
       const now = Date.now();
-      const dt = Math.min(0.2, (now - this.lastTickMs) / 1000);
-      this.lastTickMs = now;
-      this.engine.tick(dt, now);
-      this.broadcastSnapshot();
+      const dt = Math.min(0.2, (now - game.lastTickMs) / 1000);
+      game.lastTickMs = now;
+      game.engine.tick(dt, now);
+      this.broadcastSnapshot(game);
     }, 100);
   }
 
-  private stopTick(): void {
-    if (this.tickHandle !== null) {
-      clearInterval(this.tickHandle);
-      this.tickHandle = null;
+  private stopTick(game: ClassGame): void {
+    if (game.tickHandle !== null) {
+      clearInterval(game.tickHandle);
+      game.tickHandle = null;
     }
   }
 
-  private broadcastSnapshot(): void {
-    if (!this.engine) return;
+  private broadcastSnapshot(game: ClassGame): void {
     const payload = JSON.stringify({
       type: 'snapshot',
-      snapshot: this.engine.getSnapshot(),
+      snapshot: game.engine.getSnapshot(),
     } satisfies ServerMessage);
-
-    for (const sock of this.clients.keys()) {
+    for (const c of game.clients) {
       try {
-        sock.send(payload);
+        c.socket.send(payload);
       } catch {
         // Closed socket will be cleaned up on close event
       }
     }
   }
 
-  private sendEffect(targetId: string | 'all', msg: ServerMessage): void {
+  private sendEffect(game: ClassGame, targetId: string | 'all', msg: ServerMessage): void {
     const payload = JSON.stringify(msg);
-    for (const [sock, c] of this.clients.entries()) {
+    for (const c of game.clients) {
       if (targetId === 'all' || c.playerId === targetId) {
         try {
-          sock.send(payload);
+          c.socket.send(payload);
         } catch {
           // Ignore
         }
