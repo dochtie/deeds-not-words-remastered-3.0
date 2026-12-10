@@ -315,6 +315,10 @@ export class ClassroomRoomDO {
         engine.handleInteract(client.playerId, msg.nodeId);
         this.broadcastSnapshot(game);
         break;
+      case 'deed':
+        engine.handleDeed(client.playerId, msg.kind, Date.now());
+        this.broadcastSnapshot(game);
+        break;
       case 'host_start_mode':
         engine.startMode(client.playerId, msg.mode, msg.settings);
         this.broadcastSnapshot(game);

@@ -211,13 +211,22 @@ export class HostWhiteboardController {
     prevBtn.type = 'button';
     prevBtn.addEventListener('click', () => this.cycleSpotlight(-1));
 
-    this.spectatorLabelEl = el('span', 'dnw-host-spectator-label', '3D City Flyover');
+    this.spectatorLabelEl = el('span', 'dnw-host-spectator-label', '🎯 Action Cam');
 
     const nextBtn = el('button', 'dnw-btn dnw-btn--secondary dnw-btn--sm', 'Next Pupil ▶');
     nextBtn.type = 'button';
     nextBtn.addEventListener('click', () => this.cycleSpotlight(1));
 
-    const overviewBtn = el('button', 'dnw-btn dnw-btn--ghost dnw-btn--sm', 'Overview Orbit');
+    const actionCamBtn = el('button', 'dnw-btn dnw-btn--primary dnw-btn--sm', '🎯 Action Cam');
+    actionCamBtn.type = 'button';
+    actionCamBtn.dataset.testid = 'btn-host-action-cam';
+    actionCamBtn.addEventListener('click', () => {
+      this.spotlightId = '__action__';
+      this.callbacks.onFollowPlayer('__action__');
+      this.syncSpectatorLabel();
+    });
+
+    const overviewBtn = el('button', 'dnw-btn dnw-btn--ghost dnw-btn--sm', '🏙 Overview');
     overviewBtn.type = 'button';
     overviewBtn.addEventListener('click', () => {
       this.spotlightId = null;
@@ -225,7 +234,7 @@ export class HostWhiteboardController {
       this.syncSpectatorLabel();
     });
 
-    specBar.append(prevBtn, this.spectatorLabelEl, nextBtn, overviewBtn);
+    specBar.append(prevBtn, this.spectatorLabelEl, nextBtn, actionCamBtn, overviewBtn);
     this.spectatorBarEl = specBar;
 
     // End-of-Round Podium Overlay
@@ -249,6 +258,9 @@ export class HostWhiteboardController {
       { id: 'infection_tag', icon: '👮', tone: 'purple' },
       { id: 'grand_march', icon: '🚩', tone: 'green' },
       { id: 'district_blitz', icon: '⚡', tone: 'gold' },
+      { id: 'turf_war', icon: '🔴', tone: 'purple' },
+      { id: 'stop_the_press', icon: '📰', tone: 'gold' },
+      { id: 'king_of_soapbox', icon: '📣', tone: 'green' },
     ];
     for (const m of modes) {
       const btn = el(
@@ -445,6 +457,17 @@ export class HostWhiteboardController {
         const bobbies = snapshot.players.filter((p) => p.role === 'bobby').length;
         const camps = total - bobbies;
         this.countsPillEl.textContent = `🟣 ${camps} Campaigner${camps === 1 ? '' : 's'}  •  👮 ${bobbies} Bobb${bobbies === 1 ? 'y' : 'ies'}`;
+      } else if (snapshot.mode === 'turf_war' && snapshot.turfWar) {
+        const tw = snapshot.turfWar;
+        this.countsPillEl.textContent = `🔴 Suffragists ${tw.suffragistDistricts}  vs  🟣 Suffragettes ${tw.suffragetteDistricts}`;
+      } else if (snapshot.mode === 'stop_the_press' && snapshot.stopThePress) {
+        const carrier = snapshot.stopThePress.carrierName;
+        this.countsPillEl.textContent = carrier
+          ? `📰 Carrier: ${carrier}  •  ${snapshot.stopThePress.snatches} Snatches`
+          : `📰 Bag Unclaimed in Market Square!`;
+      } else if (snapshot.mode === 'king_of_soapbox' && snapshot.soapbox) {
+        const sb = snapshot.soapbox;
+        this.countsPillEl.textContent = `📣 ${sb.stageTitle}  •  Moves in ${Math.ceil(sb.relocateInSec)}s`;
       } else {
         this.countsPillEl.textContent = `${total} Pupil${total === 1 ? '' : 's'} in City`;
       }
@@ -475,7 +498,7 @@ export class HostWhiteboardController {
       this.vehicleSelect.value = snapshot.settings.vehiclePolicy;
     }
 
-    // Grand March progress panel
+    // Live Mode Status Card (Grand March / Turf War / Stop the Press / King of Soapbox)
     if (this.marchPanelEl) {
       if (snapshot.mode === 'grand_march' && snapshot.grandMarch) {
         const gm = snapshot.grandMarch;
@@ -489,6 +512,41 @@ export class HostWhiteboardController {
           `</div>` +
           `<div class="dnw-host-bar"><div class="dnw-host-bar-fill" style="width:${pctChant}%"></div></div>` +
           `<div class="dnw-host-march-meters">Support ${gm.classSupport}% • Press ${gm.classPress}%</div>`;
+      } else if (snapshot.mode === 'turf_war' && snapshot.turfWar) {
+        const tw = snapshot.turfWar;
+        this.marchPanelEl.hidden = false;
+        const totalScore = Math.max(1, tw.suffragistScore + tw.suffragetteScore);
+        const redPct = Math.round((tw.suffragistScore / totalScore) * 100);
+        this.marchPanelEl.innerHTML =
+          `<h3 class="dnw-host-card-title">🔴 Suffragists vs. 🟣 Suffragettes</h3>` +
+          `<div class="dnw-host-march-stats">` +
+          `<span>🔴 <strong>${tw.suffragistDistricts} dist</strong> (${tw.suffragistScore})</span>` +
+          `<span>🟣 <strong>${tw.suffragetteDistricts} dist</strong> (${tw.suffragetteScore})</span>` +
+          `</div>` +
+          `<div class="dnw-host-bar dnw-host-bar--turf"><div class="dnw-host-bar-fill--red" style="width:${redPct}%"></div></div>` +
+          `<div class="dnw-host-march-meters">Chalk [C], Toss Flyers [G] & Chant [Space] to capture districts!</div>`;
+      } else if (snapshot.mode === 'stop_the_press' && snapshot.stopThePress) {
+        const stp = snapshot.stopThePress;
+        this.marchPanelEl.hidden = false;
+        this.marchPanelEl.innerHTML =
+          `<h3 class="dnw-host-card-title">📰 Golden Extra Edition Bag</h3>` +
+          `<div class="dnw-host-march-stats">` +
+          `<span>Carrier: <strong>${stp.carrierName ?? 'Unclaimed!'}</strong></span>` +
+          `<span>Snatches: <strong>${stp.snatches}</strong></span>` +
+          `</div>` +
+          `<div class="dnw-host-march-meters">Catch the glowing carrier to snatch the Extra Edition!</div>`;
+      } else if (snapshot.mode === 'king_of_soapbox' && snapshot.soapbox) {
+        const sb = snapshot.soapbox;
+        this.marchPanelEl.hidden = false;
+        const pctTime = Math.round((sb.relocateInSec / 30) * 100);
+        this.marchPanelEl.innerHTML =
+          `<h3 class="dnw-host-card-title">📣 Stage #${sb.stageNumber}: ${sb.stageTitle}</h3>` +
+          `<div class="dnw-host-march-stats">` +
+          `<span>On Stage: <strong>${sb.occupantsCount}</strong></span>` +
+          `<span>Moves in: <strong>${Math.ceil(sb.relocateInSec)}s</strong></span>` +
+          `</div>` +
+          `<div class="dnw-host-bar"><div class="dnw-host-bar-fill" style="width:${pctTime}%"></div></div>` +
+          `<div class="dnw-host-march-meters">${sb.policeConverging ? '👮 Constables converging on the Soapbox!' : `Leader: ${sb.leaderName ?? 'Nobody yet — rally inside!'}`}</div>`;
       } else {
         this.marchPanelEl.hidden = true;
       }
@@ -507,13 +565,25 @@ export class HostWhiteboardController {
         );
       } else {
         const sorted = [...snapshot.players].sort((a, b) => b.score - a.score);
+        const carrierId = snapshot.mode === 'stop_the_press' ? snapshot.stopThePress?.carrierId : null;
         for (const p of sorted) {
+          const isCarrier = carrierId === p.id;
           const row = el(
             'button',
             `dnw-host-roster-row ${this.spotlightId === p.id ? 'is-selected' : ''} ${p.role === 'bobby' ? 'is-bobby' : ''}`,
           );
           row.type = 'button';
-          const badge = el('span', 'dnw-host-role-icon', p.role === 'bobby' ? '👮' : '🟣');
+          const icon =
+            p.role === 'bobby'
+              ? '👮'
+              : isCarrier
+                ? '📰'
+                : p.team === 'suffragist'
+                  ? '🔴'
+                  : p.team === 'suffragette'
+                    ? '🟣'
+                    : '🟣';
+          const badge = el('span', 'dnw-host-role-icon', icon);
           const nameSpan = el('span', 'dnw-host-roster-name', p.name);
           const statText =
             snapshot.mode === 'infection_tag' && p.role === 'bobby'
@@ -633,6 +703,27 @@ export class HostWhiteboardController {
     ctx.lineWidth = 3;
     ctx.strokeRect(ox, oy, mapSize, mapSize);
 
+    // 1b. Turf War live district territory tint (Red = Suffragists, Purple = Suffragettes)
+    if (snap.mode === 'turf_war' && snap.turfWar) {
+      for (const d of this.layout.districts) {
+        const val = snap.turfWar.districtControl[d.id] ?? 0;
+        if (Math.abs(val) < 3) continue;
+        const alpha = Math.min(0.46, (Math.abs(val) / 100) * 0.46);
+        ctx.fillStyle =
+          val < 0 ? `rgba(198, 40, 40, ${alpha.toFixed(3)})` : `rgba(126, 34, 184, ${alpha.toFixed(3)})`;
+        const rx = worldToScreenX(d.minX);
+        const ry = worldToScreenY(d.minZ);
+        const rw = worldToScreenX(d.maxX) - rx;
+        const rh = worldToScreenY(d.maxZ) - ry;
+        ctx.fillRect(rx, ry, rw, rh);
+        if (Math.abs(val) >= 50) {
+          ctx.strokeStyle = val < 0 ? '#ef5350' : '#ba68c8';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(rx + 2, ry + 2, rw - 4, rh - 4);
+        }
+      }
+    }
+
     // 2. District Labels (tucked neatly near top-left of each district so central landmarks stay clear)
     ctx.font = `bold ${Math.max(10, Math.round(mapSize * 0.017))}px Georgia, serif`;
     ctx.textAlign = 'left';
@@ -641,11 +732,16 @@ export class HostWhiteboardController {
       const lx = worldToScreenX(d.minX) + 8;
       const ly = worldToScreenY(d.minZ) + 14;
       const distScore = snap.districtScores[d.id] ?? 0;
-      const title =
-        snap.mode === 'district_blitz' && distScore > 0
-          ? `${d.shortName} (${distScore})`
-          : d.shortName;
-      ctx.fillStyle = 'rgba(20, 16, 25, 0.56)';
+      let title = d.shortName;
+      if (snap.mode === 'district_blitz' && distScore > 0) {
+        title = `${d.shortName} (${distScore})`;
+      } else if (snap.mode === 'turf_war' && snap.turfWar) {
+        const val = Math.round(snap.turfWar.districtControl[d.id] ?? 0);
+        if (val <= -50) title = `🔴 ${d.shortName} (${Math.abs(val)}%)`;
+        else if (val >= 50) title = `🟣 ${d.shortName} (${val}%)`;
+        else if (val !== 0) title = `${d.shortName} (${val < 0 ? '🔴' : '🟣'}${Math.abs(val)}%)`;
+      }
+      ctx.fillStyle = 'rgba(20, 16, 25, 0.62)';
       const tw = ctx.measureText(title).width + 12;
       ctx.beginPath();
       ctx.roundRect(lx, ly - 10, tw, 20, 5);
@@ -728,10 +824,62 @@ export class HostWhiteboardController {
       }
     }
 
+    // 4b. Stop the Press! Golden Dispatch Bag starburst
+    if (snap.mode === 'stop_the_press' && snap.stopThePress) {
+      const stp = snap.stopThePress;
+      const sx = worldToScreenX(stp.x);
+      const sy = worldToScreenY(stp.z);
+      const pulse = 1 + 0.22 * Math.sin(this.pulseTime * 6);
+      ctx.fillStyle = 'rgba(255, 213, 79, 0.34)';
+      ctx.strokeStyle = '#ffca28';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 22 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (!stp.carrierId) {
+        ctx.fillStyle = '#141019';
+        ctx.font = 'bold 12px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('📰 PRESS BAG', sx, sy - 24);
+      }
+    }
+
+    // 4c. King of the Soapbox moving stage circle
+    if (snap.mode === 'king_of_soapbox' && snap.soapbox) {
+      const sb = snap.soapbox;
+      const sx = worldToScreenX(sb.x);
+      const sy = worldToScreenY(sb.z);
+      const r = sb.radius * meterScale;
+      const pulse = 1 + 0.1 * Math.sin(this.pulseTime * (sb.policeConverging ? 8 : 4));
+      ctx.fillStyle = sb.policeConverging
+        ? 'rgba(229, 57, 53, 0.26)'
+        : 'rgba(230, 168, 35, 0.28)';
+      ctx.strokeStyle = sb.policeConverging ? '#ef5350' : '#e6a823';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const tagText = sb.policeConverging
+        ? `👮 SOAPBOX (${Math.ceil(sb.relocateInSec)}s)`
+        : `📣 SOAPBOX (${Math.ceil(sb.relocateInSec)}s)`;
+      ctx.font = 'bold 11px "Segoe UI", Arial, sans-serif';
+      const tw = ctx.measureText(tagText).width + 12;
+      ctx.fillStyle = sb.policeConverging ? 'rgba(183, 28, 28, 0.9)' : 'rgba(20, 16, 25, 0.85)';
+      ctx.beginPath();
+      ctx.roundRect(sx - tw * 0.5, sy - r - 20, tw, 18, 5);
+      ctx.fill();
+      ctx.fillStyle = '#faf8f2';
+      ctx.fillText(tagText, sx, sy - r - 11);
+    }
+
     // 5. Smoothly interpolate and draw every pupil on the board
     const activeIds = new Set<string>();
     const lerp = Math.min(1, Math.max(0.05, dt * 10));
     const placedLabels: Array<{ x: number; y: number; w: number }> = [];
+    const pressCarrierId = snap.mode === 'stop_the_press' ? snap.stopThePress?.carrierId : null;
 
     for (const p of snap.players) {
       activeIds.add(p.id);
@@ -753,6 +901,7 @@ export class HostWhiteboardController {
       const sx = worldToScreenX(sm.x);
       const sy = worldToScreenY(sm.z);
       const isBobby = p.role === 'bobby';
+      const isCarrier = pressCarrierId === p.id;
       const isSpotlight = this.spotlightId === p.id;
 
       // Chant shockwave pulse
@@ -784,11 +933,20 @@ export class HostWhiteboardController {
       }
 
       // Main dot
-      ctx.fillStyle = isBobby ? '#10244a' : (SASH_HEX[p.sashColor] ?? '#7e22b8');
-      ctx.strokeStyle = isBobby ? '#ff5252' : '#faf8f2';
-      ctx.lineWidth = 2.5;
+      const dotColor = isBobby
+        ? '#10244a'
+        : isCarrier
+          ? '#ffb300'
+          : p.team === 'suffragist'
+            ? '#c62828'
+            : p.team === 'suffragette'
+              ? '#7e22b8'
+              : (SASH_HEX[p.sashColor] ?? '#7e22b8');
+      ctx.fillStyle = dotColor;
+      ctx.strokeStyle = isBobby ? '#ff5252' : isCarrier ? '#fff59d' : '#faf8f2';
+      ctx.lineWidth = isCarrier ? 3.2 : 2.5;
       ctx.beginPath();
-      ctx.arc(sx, sy, isBobby ? 9 : 8, 0, Math.PI * 2);
+      ctx.arc(sx, sy, isBobby || isCarrier ? 9.5 : 8, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
@@ -803,7 +961,15 @@ export class HostWhiteboardController {
       ctx.stroke();
 
       // High-contrast name tag pill (nudged cleanly if overlapping another clustered pupil)
-      const displayName = isBobby ? `👮 ${p.name}` : p.name;
+      const displayName = isBobby
+        ? `👮 ${p.name}`
+        : isCarrier
+          ? `📰 ${p.name}`
+          : p.team === 'suffragist'
+            ? `🔴 ${p.name}`
+            : p.team === 'suffragette'
+              ? `🟣 ${p.name}`
+              : p.name;
       ctx.font = 'bold 11px "Segoe UI", Arial, sans-serif';
       const labelW = ctx.measureText(displayName).width + 10;
       let ly = sy + 16;
@@ -816,7 +982,11 @@ export class HostWhiteboardController {
       }
       placedLabels.push({ x: sx, y: ly, w: labelW });
 
-      ctx.fillStyle = isBobby ? 'rgba(16, 36, 74, 0.92)' : 'rgba(20, 16, 25, 0.86)';
+      ctx.fillStyle = isBobby
+        ? 'rgba(16, 36, 74, 0.92)'
+        : isCarrier
+          ? 'rgba(148, 92, 6, 0.95)'
+          : 'rgba(20, 16, 25, 0.86)';
       ctx.beginPath();
       ctx.roundRect(sx - labelW * 0.5, ly - 7, labelW, 16, 5);
       ctx.fill();
@@ -839,19 +1009,28 @@ export class HostWhiteboardController {
     this.mapCanvas.hidden = this.view3D;
     if (this.spectatorBarEl) this.spectatorBarEl.hidden = !this.view3D;
     this.view3DBtn.textContent = this.view3D ? '2D Overview Map' : '3D City View';
+    // Default into Action Cam when entering 3D View if nothing specific is selected
+    if (this.view3D && this.spotlightId === null) {
+      this.spotlightId = '__action__';
+      this.callbacks.onFollowPlayer('__action__');
+    }
     this.syncSpectatorLabel();
   }
 
   private syncSpectatorLabel(): void {
     if (!this.spectatorLabelEl) return;
+    if (this.spotlightId === '__action__') {
+      this.spectatorLabelEl.textContent = '🎯 3D Action Cam (Auto)';
+      return;
+    }
     if (!this.spotlightId || !this.latestSnapshot) {
-      this.spectatorLabelEl.textContent = '3D City Overview Orbit';
+      this.spectatorLabelEl.textContent = '🏙 3D City Overview';
       return;
     }
     const target = this.latestSnapshot.players.find((p) => p.id === this.spotlightId);
     this.spectatorLabelEl.textContent = target
       ? `Following: ${target.role === 'bobby' ? '👮 ' : ''}${target.name}`
-      : '3D City Overview Orbit';
+      : '🏙 3D City Overview';
   }
 
   private cycleSpotlight(dir: -1 | 1): void {

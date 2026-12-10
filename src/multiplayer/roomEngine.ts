@@ -18,6 +18,7 @@ import {
   DEFAULT_ROOM_SETTINGS,
   GRAND_MARCH_CHECKPOINTS,
   MODE_LABELS,
+  SOAPBOX_STAGES,
   sanitizePlayerName,
   type MpBlitzNode,
   type MpFeedEvent,
@@ -30,13 +31,24 @@ import {
   type MpRoomSnapshot,
   type MpRoundPhase,
   type MpRoundSummary,
+  type MpSoapboxState,
+  type MpStopThePressState,
+  type MpTurfTeam,
+  type MpTurfWarState,
   type ServerMessage,
 } from './protocol';
 
 const TAG_RADIUS_FOOT_M = 2.85;
 const TAG_RADIUS_VEHICLE_M = 3.35;
+const PRESS_PICKUP_RADIUS_M = 3.4;
+const PRESS_STEAL_RADIUS_M = 3.0;
+const PRESS_STEAL_COOLDOWN_SEC = 2.0;
+const SOAPBOX_RADIUS_M = 18.0;
+const SOAPBOX_STAGE_DURATION_SEC = 30.0;
+const TURF_CAPTURE_THRESHOLD = 50;
 const COUNTDOWN_DURATION_SEC = 4.0;
 const CHANT_COOLDOWN_MS = 900;
+const DEED_COOLDOWN_MS = 1200;
 const BLITZ_ACTIVE_NODES = 4;
 const BLITZ_NODE_RADIUS_M = 13.0;
 const MAX_FEED_EVENTS = 14;
@@ -158,6 +170,13 @@ export class ClassroomRoomEngine {
 
   private grandMarch: MpGrandMarchState | null = null;
   private blitzNodes: MpBlitzNode[] = [];
+  private turfWar: MpTurfWarState | null = null;
+  private turfOwners: Partial<Record<DistrictId, MpTurfTeam>> = {};
+  private stopThePress: MpStopThePressState | null = null;
+  private soapbox: MpSoapboxState | null = null;
+  private soapboxStageIdx = 0;
+  private soapboxPoliceAnnounced = false;
+  private readonly lastDeedAt = new Map<string, number>();
   private districtScores: Record<DistrictId, number> = emptyDistrictScores();
   private feed: MpFeedEvent[] = [];
   private summary: MpRoundSummary | null = null;
@@ -222,11 +241,14 @@ export class ClassroomRoomEngine {
     const spawn = this.pickSpawnForNewPlayer();
     const role: MpPlayerRole =
       this.mode === 'infection_tag' && this.phase === 'active' ? 'bobby' : 'campaigner';
+    const team: MpTurfTeam | null =
+      this.mode === 'turf_war' ? this.pickBalancedTeam() : null;
 
     const player: MpPlayerState = {
       id,
       name: safeName,
       role,
+      team,
       outfitStyle: params.outfitStyle,
       sashColor: params.sashColor,
       x: spawn.x,
@@ -248,7 +270,9 @@ export class ClassroomRoomEngine {
     this.pushFeed(
       role === 'bobby'
         ? `${safeName} joined mid-round as a patrolling Bobby!`
-        : `${safeName} joined the classroom city!`,
+        : team
+          ? `${safeName} joined Team ${team === 'suffragist' ? 'Suffragist 🔴' : 'Suffragette 🟣'}!`
+          : `${safeName} joined the classroom city!`,
       role === 'bobby' ? 'tag' : 'info',
     );
 
@@ -275,8 +299,15 @@ export class ClassroomRoomEngine {
     }
     const p = this.players.get(id);
     if (!p) return;
+    if (this.stopThePress && this.stopThePress.carrierId === id) {
+      this.stopThePress.carrierId = null;
+      this.stopThePress.carrierName = null;
+      this.stopThePress.stealCooldownSec = 0;
+      this.pushFeed(`📰 ${p.name} dropped the Extra Edition Dispatch Bag!`, 'score');
+    }
     this.players.delete(id);
     this.botMemory.delete(id);
+    this.lastDeedAt.delete(id);
     this.pushFeed(`${p.name} left the room.`, 'info');
   }
 
@@ -347,6 +378,7 @@ export class ClassroomRoomEngine {
         id,
         name: `${baseName} (Bot)`,
         role,
+        team: this.mode === 'turf_war' ? this.pickBalancedTeam() : null,
         outfitStyle: BOT_OUTFITS[seq % BOT_OUTFITS.length],
         sashColor: BOT_SASHES[seq % BOT_SASHES.length],
         x: spawn.x,
@@ -379,6 +411,10 @@ export class ClassroomRoomEngine {
     let removed = 0;
     for (const [id, p] of this.players.entries()) {
       if (p.isBot) {
+        if (this.stopThePress && this.stopThePress.carrierId === id) {
+          this.stopThePress.carrierId = null;
+          this.stopThePress.carrierName = null;
+        }
         this.players.delete(id);
         this.botMemory.delete(id);
         removed += 1;
@@ -427,12 +463,18 @@ export class ClassroomRoomEngine {
     this.summary = null;
     this.grandMarch = null;
     this.blitzNodes = [];
+    this.turfWar = null;
+    this.turfOwners = {};
+    this.stopThePress = null;
+    this.soapbox = null;
+    this.soapboxPoliceAnnounced = false;
     this.districtScores = emptyDistrictScores();
 
     // Reset per-round player stats
     const runners = this.getRunners();
     for (const p of runners) {
       p.role = 'campaigner';
+      p.team = null;
       p.score = 0;
       p.tags = 0;
       p.survivedSec = 0;
@@ -464,6 +506,21 @@ export class ClassroomRoomEngine {
 
     if (mode === 'district_blitz') {
       this.setupDistrictBlitz(runners);
+      return;
+    }
+
+    if (mode === 'turf_war') {
+      this.setupTurfWar(runners);
+      return;
+    }
+
+    if (mode === 'stop_the_press') {
+      this.setupStopThePress(runners);
+      return;
+    }
+
+    if (mode === 'king_of_soapbox') {
+      this.setupKingOfSoapbox(runners);
     }
   }
 
@@ -474,7 +531,7 @@ export class ClassroomRoomEngine {
   }
 
   // ==========================================================================
-  // Player Actions: Chant & Interact
+  // Player Actions: Chant, Interact & Campaign Deeds (Chalk / Leaflets)
   // ==========================================================================
 
   handleChant(id: string, customText?: string, nowMs = this.nowMs): void {
@@ -512,6 +569,20 @@ export class ClassroomRoomEngine {
     if (this.mode === 'district_blitz' && this.phase === 'active') {
       this.tryClaimNearbyBlitzNode(p, 'chant');
     }
+
+    // Turf War: chanting rallies your district toward your team!
+    if (this.mode === 'turf_war' && this.phase === 'active' && p.team) {
+      this.applyTurfPush(p, 10, 15);
+    }
+
+    // King of the Soapbox: chanting inside the Soapbox ring scores a crowd cheer bonus!
+    if (this.mode === 'king_of_soapbox' && this.phase === 'active' && this.soapbox) {
+      const d = dist2D(p.x, p.z, this.soapbox.x, this.soapbox.z);
+      if (d <= this.soapbox.radius) {
+        p.score += 25;
+        this.onEffect('all', { type: 'sfx', sfx: 'crowd_cheer' });
+      }
+    }
   }
 
   handleInteract(id: string, nodeId?: string): void {
@@ -523,9 +594,34 @@ export class ClassroomRoomEngine {
       return;
     }
 
-    // In Grand March, pressing [E] inside the zone also counts as rallying a cheer
     if (this.mode === 'grand_march' && this.phase === 'active') {
       this.handleChant(id, 'VOTES FOR WOMEN!');
+      return;
+    }
+
+    if (this.mode === 'turf_war' && this.phase === 'active' && p.team) {
+      this.handleDeed(id, 'chalk', this.nowMs);
+      return;
+    }
+
+    if (this.mode === 'king_of_soapbox' && this.phase === 'active') {
+      this.handleChant(id, 'HEAR, HEAR!');
+    }
+  }
+
+  handleDeed(id: string, kind: 'chalk' | 'leaflet', nowMs = this.nowMs): void {
+    const p = this.players.get(id);
+    if (!p) return;
+    const prev = this.lastDeedAt.get(id) ?? 0;
+    if (nowMs - prev < DEED_COOLDOWN_MS) return;
+    this.lastDeedAt.set(id, nowMs);
+
+    if (this.mode === 'turf_war' && this.phase === 'active' && p.team) {
+      const push = kind === 'chalk' ? 15 : 12;
+      const pts = kind === 'chalk' ? 25 : 20;
+      p.chantText = kind === 'chalk' ? 'CHALKED SLOGAN!' : 'VOTES LEAFLETS!';
+      p.lastChantAt = nowMs;
+      this.applyTurfPush(p, push, pts);
     }
   }
 
@@ -555,14 +651,21 @@ export class ClassroomRoomEngine {
         this.phase = 'active';
         this.pushFeed(`${MODE_LABELS[this.mode].title} — GO!`, 'march');
         this.onEffect('all', { type: 'sfx', sfx: 'crowd_cheer' });
+        const startToast =
+          this.mode === 'infection_tag'
+            ? 'GO! Bobbies are on the loose — evade them or join the constabulary!'
+            : this.mode === 'grand_march'
+              ? 'FORWARD MARCH! Gather at Assembly Arch and chant [Space] together!'
+              : this.mode === 'turf_war'
+                ? 'TURF WAR BEGINS! Chalk [C], toss leaflets [G], and chant [Space] to capture districts!'
+                : this.mode === 'stop_the_press'
+                  ? 'STOP THE PRESS! Race to Market Square and grab the Golden Dispatch Bag!'
+                  : this.mode === 'king_of_soapbox'
+                    ? 'KING OF THE SOAPBOX! Hold the glowing stage and chant [Space] for bonus points!'
+                    : 'BLITZ STARTED! Race to the glowing rally beacons across all 6 districts!';
         this.onEffect('all', {
           type: 'toast',
-          text:
-            this.mode === 'infection_tag'
-              ? 'GO! Bobbies are on the loose — evade them or join the constabulary!'
-              : this.mode === 'grand_march'
-                ? 'FORWARD MARCH! Gather at Assembly Arch and chant [Space] together!'
-                : 'BLITZ STARTED! Race to the glowing rally beacons across all 6 districts!',
+          text: startToast,
           tone: this.mode === 'infection_tag' ? 'alert' : 'support',
         });
       }
@@ -577,6 +680,12 @@ export class ClassroomRoomEngine {
       this.tickGrandMarch(safeDt);
     } else if (this.mode === 'district_blitz') {
       this.tickDistrictBlitz(safeDt);
+    } else if (this.mode === 'turf_war') {
+      this.tickTurfWar(safeDt);
+    } else if (this.mode === 'stop_the_press') {
+      this.tickStopThePress(safeDt);
+    } else if (this.mode === 'king_of_soapbox') {
+      this.tickKingOfSoapbox(safeDt);
     }
   }
 
@@ -594,6 +703,14 @@ export class ClassroomRoomEngine {
       players: playersList,
       grandMarch: this.grandMarch ? { ...this.grandMarch, checkpointPos: { ...this.grandMarch.checkpointPos } } : null,
       blitzNodes: this.blitzNodes.map((n) => ({ ...n })),
+      turfWar: this.turfWar
+        ? {
+            ...this.turfWar,
+            districtControl: { ...this.turfWar.districtControl },
+          }
+        : null,
+      stopThePress: this.stopThePress ? { ...this.stopThePress } : null,
+      soapbox: this.soapbox ? { ...this.soapbox } : null,
       districtScores: { ...this.districtScores },
       feed: this.feed.map((f) => ({ ...f })),
       summary: this.summary
@@ -1000,6 +1117,404 @@ export class ClassroomRoomEngine {
     }
   }
 
+  // --- Mode 5: Turf War (Suffragists Red vs. Suffragettes Purple) ---
+
+  private pickBalancedTeam(): MpTurfTeam {
+    let red = 0;
+    let purple = 0;
+    for (const p of this.players.values()) {
+      if (p.team === 'suffragist') red += 1;
+      else if (p.team === 'suffragette') purple += 1;
+    }
+    return red <= purple ? 'suffragist' : 'suffragette';
+  }
+
+  private setupTurfWar(runners: MpPlayerState[]): void {
+    this.phase = 'countdown';
+    this.countdownSec = COUNTDOWN_DURATION_SEC;
+    this.remainingSec = this.settings.roundDurationSec;
+    this.turfOwners = {};
+    this.turfWar = {
+      districtControl: emptyDistrictScores(),
+      suffragistDistricts: 0,
+      suffragetteDistricts: 0,
+      suffragistScore: 0,
+      suffragetteScore: 0,
+    };
+
+    const shuffled = [...runners].sort(() => Math.random() - 0.5);
+    shuffled.forEach((p, idx) => {
+      const team: MpTurfTeam = idx % 2 === 0 ? 'suffragist' : 'suffragette';
+      p.team = team;
+      // Suffragists start west (Princes Parade / WSPU HQ); Suffragettes start east (Fleet Press / Market Square)
+      const base =
+        team === 'suffragist'
+          ? { x: -165 + (idx % 3) * 14, z: -150 + Math.floor(idx / 3) * 18 }
+          : { x: 140 - (idx % 3) * 14, z: -150 + Math.floor(idx / 3) * 18 };
+      const safe = findNearestSafePoint(base.x, base.z, 0.8, 0);
+      p.x = safe.x;
+      p.z = safe.z;
+      p.vehicleKind = null;
+      p.district = getDistrictAt(p.x, p.z);
+      if (!p.isBot) {
+        this.onEffect(p.id, {
+          type: 'teleport',
+          x: p.x,
+          z: p.z,
+          heading: team === 'suffragist' ? Math.PI / 2 : -Math.PI / 2,
+          reason:
+            team === 'suffragist'
+              ? '🔴 Team SUFFRAGIST! Chalk [C], toss leaflets [G] & chant [Space] to turn districts RED!'
+              : '🟣 Team SUFFRAGETTE! Chalk [C], toss leaflets [G] & chant [Space] to turn districts PURPLE!',
+        });
+      }
+    });
+
+    this.pushFeed(
+      '🚩 TURF WAR: Team Suffragist 🔴 vs. Team Suffragette 🟣 — Capture all 6 districts!',
+      'march',
+    );
+    this.onEffect('all', { type: 'sfx', sfx: 'banner_unfurl' });
+  }
+
+  private applyTurfPush(player: MpPlayerState, magnitude: number, bonusPts: number): void {
+    if (!this.turfWar || !player.team) return;
+    const d = player.district;
+    const sign = player.team === 'suffragist' ? -1 : 1;
+    const prev = this.turfWar.districtControl[d] ?? 0;
+    const next = clamp(prev + sign * magnitude, -100, 100);
+    this.turfWar.districtControl[d] = next;
+    player.score += bonusPts;
+
+    if (player.team === 'suffragist') {
+      this.turfWar.suffragistScore += bonusPts;
+    } else {
+      this.turfWar.suffragetteScore += bonusPts;
+    }
+
+    this.checkTurfDistrictFlip(d, next, player.name);
+  }
+
+  private checkTurfDistrictFlip(district: DistrictId, value: number, actorName?: string): void {
+    const prevOwner = this.turfOwners[district];
+    let nextOwner: MpTurfTeam | undefined = prevOwner;
+    if (value <= -TURF_CAPTURE_THRESHOLD) {
+      nextOwner = 'suffragist';
+    } else if (value >= TURF_CAPTURE_THRESHOLD) {
+      nextOwner = 'suffragette';
+    } else if (Math.abs(value) < 15) {
+      nextOwner = undefined;
+    }
+
+    if (nextOwner && nextOwner !== prevOwner) {
+      this.turfOwners[district] = nextOwner;
+      const distName = DISTRICT_SHORT_NAMES[district] ?? district;
+      const label = nextOwner === 'suffragist' ? '🔴 Suffragists' : '🟣 Suffragettes';
+      const by = actorName ? ` (led by ${actorName})` : '';
+      this.pushFeed(`${label} captured ${distName}${by}!`, nextOwner === 'suffragist' ? 'tag' : 'march');
+      this.onEffect('all', { type: 'sfx', sfx: 'banner_unfurl' });
+    } else if (!nextOwner && prevOwner) {
+      delete this.turfOwners[district];
+    }
+  }
+
+  private tickTurfWar(dt: number): void {
+    if (!this.turfWar) return;
+    this.remainingSec = Math.max(0, this.remainingSec - dt);
+
+    const runners = this.getRunners();
+    for (const p of runners) {
+      if (!p.team) continue;
+      const d = p.district;
+      const sign = p.team === 'suffragist' ? -1 : 1;
+      const next = clamp((this.turfWar.districtControl[d] ?? 0) + sign * 2.4 * dt, -100, 100);
+      this.turfWar.districtControl[d] = next;
+      this.checkTurfDistrictFlip(d, next);
+    }
+
+    // Tally district ownership and award steady team points
+    let redCount = 0;
+    let purpleCount = 0;
+    for (const dist of CITY_LAYOUT.districts) {
+      const val = this.turfWar.districtControl[dist.id] ?? 0;
+      if (val <= -TURF_CAPTURE_THRESHOLD) redCount += 1;
+      else if (val >= TURF_CAPTURE_THRESHOLD) purpleCount += 1;
+    }
+    this.turfWar.suffragistDistricts = redCount;
+    this.turfWar.suffragetteDistricts = purpleCount;
+    this.turfWar.suffragistScore = Math.round(this.turfWar.suffragistScore + redCount * 6 * dt);
+    this.turfWar.suffragetteScore = Math.round(this.turfWar.suffragetteScore + purpleCount * 6 * dt);
+
+    if (this.remainingSec <= 0) {
+      const tw = this.turfWar;
+      let headline = 'TURF WAR DRAW! Both teams shared Edinburgh!';
+      if (
+        tw.suffragistDistricts > tw.suffragetteDistricts ||
+        (tw.suffragistDistricts === tw.suffragetteDistricts && tw.suffragistScore > tw.suffragetteScore)
+      ) {
+        headline = `🔴 TEAM SUFFRAGIST WINS! (${tw.suffragistDistricts}–${tw.suffragetteDistricts} districts)`;
+      } else if (
+        tw.suffragetteDistricts > tw.suffragistDistricts ||
+        (tw.suffragetteDistricts === tw.suffragistDistricts && tw.suffragetteScore > tw.suffragistScore)
+      ) {
+        headline = `🟣 TEAM SUFFRAGETTE WINS! (${tw.suffragetteDistricts}–${tw.suffragistDistricts} districts)`;
+      }
+      this.finishCurrentRound(headline);
+    }
+  }
+
+  // --- Mode 6: Stop the Press! (Golden Extra Edition Dispatch Bag Chase) ---
+
+  private setupStopThePress(runners: MpPlayerState[]): void {
+    this.phase = 'countdown';
+    this.countdownSec = COUNTDOWN_DURATION_SEC;
+    this.remainingSec = this.settings.roundDurationSec;
+
+    const bagStart = { x: 124, z: -32 }; // Market Square Clocktower
+    this.stopThePress = {
+      x: bagStart.x,
+      z: bagStart.z,
+      district: getDistrictAt(bagStart.x, bagStart.z),
+      carrierId: null,
+      carrierName: null,
+      stealCooldownSec: 0,
+      snatches: 0,
+    };
+
+    // Place everyone in an even ring around Market Square so the opening dash is fair!
+    runners.forEach((p, idx) => {
+      const angle = (idx / Math.max(1, runners.length)) * Math.PI * 2;
+      const dist = 36 + (idx % 2) * 8;
+      const safe = findNearestSafePoint(
+        bagStart.x + Math.cos(angle) * dist,
+        bagStart.z + Math.sin(angle) * dist,
+        0.8,
+        0,
+      );
+      p.x = safe.x;
+      p.z = safe.z;
+      p.heading = Math.atan2(bagStart.x - p.x, bagStart.z - p.z);
+      p.vehicleKind = null;
+      p.district = getDistrictAt(p.x, p.z);
+      if (!p.isBot) {
+        this.onEffect(p.id, {
+          type: 'teleport',
+          x: p.x,
+          z: p.z,
+          heading: p.heading,
+          reason: '📰 STOP THE PRESS! Sprint to Market Square to grab the Golden Dispatch Bag!',
+        });
+      }
+    });
+
+    this.pushFeed(
+      '📰 STOP THE PRESS! Golden Extra Edition Dispatch Bag dropped in Market Square!',
+      'score',
+    );
+    this.onEffect('all', { type: 'sfx', sfx: 'crowd_cheer' });
+  }
+
+  private tickStopThePress(dt: number): void {
+    const stp = this.stopThePress;
+    if (!stp) return;
+
+    this.remainingSec = Math.max(0, this.remainingSec - dt);
+    if (stp.stealCooldownSec > 0) {
+      stp.stealCooldownSec = Math.max(0, stp.stealCooldownSec - dt);
+    }
+
+    const runners = this.getRunners();
+
+    if (stp.carrierId) {
+      const carrier = this.players.get(stp.carrierId);
+      if (!carrier) {
+        stp.carrierId = null;
+        stp.carrierName = null;
+      } else {
+        stp.x = carrier.x;
+        stp.z = carrier.z;
+        stp.district = carrier.district;
+        carrier.survivedSec += dt;
+        carrier.score = Math.round(carrier.score + 16 * dt);
+
+        // Check if another classmate snatches the Dispatch Bag!
+        if (stp.stealCooldownSec <= 0) {
+          for (const challenger of runners) {
+            if (challenger.id === carrier.id) continue;
+            const r = challenger.vehicleKind || carrier.vehicleKind ? PRESS_STEAL_RADIUS_M + 0.5 : PRESS_STEAL_RADIUS_M;
+            if (dist2D(challenger.x, challenger.z, carrier.x, carrier.z) <= r) {
+              const prevName = carrier.name;
+              stp.carrierId = challenger.id;
+              stp.carrierName = challenger.name;
+              stp.stealCooldownSec = PRESS_STEAL_COOLDOWN_SEC;
+              stp.snatches += 1;
+              challenger.score += 50;
+              challenger.tags += 1;
+              const distName = DISTRICT_SHORT_NAMES[challenger.district] ?? 'the city';
+              this.pushFeed(
+                `📰 ${challenger.name} snatched the Extra Edition from ${prevName} in ${distName}!`,
+                'score',
+              );
+              this.onEffect('all', { type: 'sfx', sfx: 'whistle' });
+              if (!challenger.isBot) {
+                this.onEffect(challenger.id, {
+                  type: 'toast',
+                  text: `You snatched the Extra Edition! (+50 pts) RUN!`,
+                  tone: 'press',
+                });
+              }
+              if (!carrier.isBot) {
+                this.onEffect(carrier.id, {
+                  type: 'toast',
+                  text: `${challenger.name} snatched the Extra Edition! Chase them down!`,
+                  tone: 'alert',
+                });
+              }
+              break;
+            }
+          }
+        }
+      }
+    } else {
+      // Unclaimed bag on the ground — first player within pickup radius grabs it
+      for (const p of runners) {
+        if (dist2D(p.x, p.z, stp.x, stp.z) <= PRESS_PICKUP_RADIUS_M) {
+          stp.carrierId = p.id;
+          stp.carrierName = p.name;
+          stp.stealCooldownSec = PRESS_STEAL_COOLDOWN_SEC;
+          p.score += 40;
+          this.pushFeed(`📰 ${p.name} grabbed the Golden Extra Edition Dispatch Bag!`, 'score');
+          this.onEffect('all', { type: 'sfx', sfx: 'crowd_cheer' });
+          if (!p.isBot) {
+            this.onEffect(p.id, {
+              type: 'toast',
+              text: 'You have the Extra Edition! Keep moving to rack up points!',
+              tone: 'press',
+            });
+          }
+          break;
+        }
+      }
+    }
+
+    if (this.remainingSec <= 0) {
+      const top = [...runners].sort((a, b) => b.score - a.score)[0];
+      this.finishCurrentRound(
+        top
+          ? `📰 STOP THE PRESS CHAMPION: ${top.name} (${top.score} pts)!`
+          : 'STOP THE PRESS COMPLETE!',
+      );
+    }
+  }
+
+  // --- Mode 7: King of the Soapbox (Moving Crowd Rally Hill) ---
+
+  private setupKingOfSoapbox(runners: MpPlayerState[]): void {
+    this.phase = 'countdown';
+    this.countdownSec = COUNTDOWN_DURATION_SEC;
+    this.remainingSec = this.settings.roundDurationSec;
+    this.soapboxStageIdx = 0;
+    this.soapboxPoliceAnnounced = false;
+
+    const first = SOAPBOX_STAGES[0];
+    this.soapbox = {
+      x: first.x,
+      z: first.z,
+      radius: SOAPBOX_RADIUS_M,
+      district: first.district,
+      stageTitle: first.title,
+      relocateInSec: SOAPBOX_STAGE_DURATION_SEC,
+      stageNumber: 1,
+      policeConverging: false,
+      occupantsCount: 0,
+      leaderName: null,
+    };
+
+    runners.forEach((p, idx) => {
+      const sp = CAMPAIGNER_SCATTER_SPAWNS[idx % CAMPAIGNER_SCATTER_SPAWNS.length];
+      const safe = findNearestSafePoint(sp.x, sp.z, 0.8, 0);
+      p.x = safe.x;
+      p.z = safe.z;
+      p.vehicleKind = null;
+      p.district = getDistrictAt(p.x, p.z);
+      if (!p.isBot) {
+        this.onEffect(p.id, {
+          type: 'teleport',
+          x: p.x,
+          z: p.z,
+          heading: 0,
+          reason: `📣 KING OF THE SOAPBOX! Race to ${first.title} & chant [Space] inside the ring!`,
+        });
+      }
+    });
+
+    this.pushFeed(
+      `📣 KING OF THE SOAPBOX opens at ${first.title}! Hold the ring & chant [Space]!`,
+      'march',
+    );
+    this.onEffect('all', { type: 'sfx', sfx: 'crowd_cheer' });
+  }
+
+  private tickKingOfSoapbox(dt: number): void {
+    const sb = this.soapbox;
+    if (!sb) return;
+
+    this.remainingSec = Math.max(0, this.remainingSec - dt);
+    sb.relocateInSec = Math.max(0, sb.relocateInSec - dt);
+
+    const runners = this.getRunners();
+    let occupants = 0;
+    for (const p of runners) {
+      if (dist2D(p.x, p.z, sb.x, sb.z) <= sb.radius) {
+        occupants += 1;
+        p.survivedSec += dt;
+        p.score = Math.round(p.score + 12 * dt);
+      }
+    }
+    sb.occupantsCount = occupants;
+
+    const leader = [...runners].sort((a, b) => b.score - a.score)[0];
+    sb.leaderName = leader && leader.score > 0 ? leader.name : null;
+
+    // Police convergence warning in final 12s of each 30s stage
+    if (sb.relocateInSec <= 12 && !this.soapboxPoliceAnnounced) {
+      this.soapboxPoliceAnnounced = true;
+      sb.policeConverging = true;
+      this.pushFeed(`👮 Constables heading toward ${sb.stageTitle}! Stage moves in 12s!`, 'alert');
+      this.onEffect('all', { type: 'sfx', sfx: 'whistle' });
+    }
+
+    // Relocate Soapbox stage to next district every 30s
+    if (sb.relocateInSec <= 0 && this.remainingSec > 2) {
+      this.soapboxStageIdx = (this.soapboxStageIdx + 1) % SOAPBOX_STAGES.length;
+      const next = SOAPBOX_STAGES[this.soapboxStageIdx];
+      sb.x = next.x;
+      sb.z = next.z;
+      sb.district = next.district;
+      sb.stageTitle = next.title;
+      sb.relocateInSec = SOAPBOX_STAGE_DURATION_SEC;
+      sb.stageNumber += 1;
+      sb.policeConverging = false;
+      this.soapboxPoliceAnnounced = false;
+      this.pushFeed(`📣 NEW SOAPBOX STAGE! Race to ${next.title}!`, 'march');
+      this.onEffect('all', { type: 'sfx', sfx: 'banner_unfurl' });
+      this.onEffect('all', {
+        type: 'toast',
+        text: `Soapbox moved! Race to ${next.title}!`,
+        tone: 'support',
+      });
+    }
+
+    if (this.remainingSec <= 0) {
+      const top = [...runners].sort((a, b) => b.score - a.score)[0];
+      this.finishCurrentRound(
+        top
+          ? `📣 KING OF THE SOAPBOX: ${top.name} (${top.score} pts)!`
+          : 'KING OF THE SOAPBOX COMPLETE!',
+      );
+    }
+  }
+
   private finishCurrentRound(headline: string): void {
     this.phase = 'finished';
     this.remainingSec = 0;
@@ -1024,6 +1539,12 @@ export class ClassroomRoomEngine {
             : `${p.tags} tag${p.tags === 1 ? '' : 's'} • ${p.score} pts`;
       } else if (this.mode === 'grand_march') {
         statLabel = `Marcher • ${p.score} pts`;
+      } else if (this.mode === 'turf_war') {
+        statLabel = `${p.team === 'suffragist' ? '🔴 Suffragist' : '🟣 Suffragette'} • ${p.score} pts`;
+      } else if (this.mode === 'stop_the_press') {
+        statLabel = `Held ${Math.round(p.survivedSec)}s • ${p.tags} snatch${p.tags === 1 ? '' : 'es'} • ${p.score} pts`;
+      } else if (this.mode === 'king_of_soapbox') {
+        statLabel = `On Stage ${Math.round(p.survivedSec)}s • ${p.score} pts`;
       }
       return {
         id: p.id,
@@ -1040,7 +1561,13 @@ export class ClassroomRoomEngine {
         ? 'Cops & Campaigners — Votes for Women Special Edition'
         : this.mode === 'grand_march'
           ? 'Edinburgh 1909 & London 1911 Class Procession'
-          : 'Six-District Suffrage Campaign Blitz';
+          : this.mode === 'turf_war'
+            ? 'Suffragists (NUWSS) vs. Suffragettes (WSPU) Territory Battle'
+            : this.mode === 'stop_the_press'
+              ? 'Fleet Press Extra Edition Dispatch Chase'
+              : this.mode === 'king_of_soapbox'
+                ? 'Moving Crowd Rally Championship'
+                : 'Six-District Suffrage Campaign Blitz';
 
     this.summary = {
       mode: this.mode,
@@ -1149,6 +1676,73 @@ export class ClassroomRoomEngine {
         mem.targetZ = nearestNode.z;
         if (bestD <= nearestNode.radius * 0.85) {
           this.tryClaimNearbyBlitzNode(bot, 'interact', nearestNode.id);
+        }
+      } else if (this.mode === 'turf_war' && this.turfWar && this.phase === 'active') {
+        speed = 8.5;
+        if (mem.retargetTimer <= 0 || dist2D(bot.x, bot.z, mem.targetX, mem.targetZ) < 10) {
+          // Pick a district that isn't already solidly owned by this bot's team
+          const desiredSign = bot.team === 'suffragist' ? -1 : 1;
+          const contested = SOAPBOX_STAGES.filter((st) => {
+            const val = this.turfWar?.districtControl[st.district] ?? 0;
+            return val * desiredSign < 70;
+          });
+          const pool = contested.length > 0 ? contested : SOAPBOX_STAGES;
+          const pick = pool[Math.floor(Math.random() * pool.length)];
+          mem.targetX = pick.x + (Math.random() - 0.5) * 32;
+          mem.targetZ = pick.z + (Math.random() - 0.5) * 32;
+          mem.retargetTimer = 5 + Math.random() * 5;
+        }
+        if (mem.chantTimer <= 0) {
+          this.handleDeed(bot.id, Math.random() < 0.5 ? 'chalk' : 'leaflet', nowMs);
+          mem.chantTimer = 2.4 + Math.random() * 2.6;
+        }
+      } else if (this.mode === 'stop_the_press' && this.stopThePress && this.phase === 'active') {
+        const stp = this.stopThePress;
+        if (stp.carrierId === bot.id) {
+          // Carrier flees the nearest pursuer!
+          speed = 8.9;
+          let nearestChaser: MpPlayerState | null = null;
+          let bestD = Infinity;
+          for (const other of runners) {
+            if (other.id === bot.id) continue;
+            const d = dist2D(bot.x, bot.z, other.x, other.z);
+            if (d < bestD) {
+              bestD = d;
+              nearestChaser = other;
+            }
+          }
+          if (nearestChaser && bestD < 95) {
+            const dx = bot.x - nearestChaser.x;
+            const dz = bot.z - nearestChaser.z;
+            const len = Math.hypot(dx, dz) || 1;
+            mem.targetX = clamp(bot.x + (dx / len) * 55, -240, 240);
+            mem.targetZ = clamp(bot.z + (dz / len) * 55, -240, 240);
+          } else if (mem.retargetTimer <= 0) {
+            const pick =
+              CAMPAIGNER_SCATTER_SPAWNS[Math.floor(Math.random() * CAMPAIGNER_SCATTER_SPAWNS.length)];
+            mem.targetX = pick.x;
+            mem.targetZ = pick.z;
+            mem.retargetTimer = 4 + Math.random() * 3;
+          }
+        } else {
+          // Everyone else chases the Golden Dispatch Bag / carrier!
+          speed = 9.4;
+          mem.targetX = stp.x;
+          mem.targetZ = stp.z;
+        }
+      } else if (this.mode === 'king_of_soapbox' && this.soapbox && this.phase === 'active') {
+        const sb = this.soapbox;
+        const dToSb = dist2D(bot.x, bot.z, sb.x, sb.z);
+        if (dToSb > sb.radius * 0.65) {
+          speed = 9.2;
+          mem.targetX = sb.x + (Math.random() - 0.5) * 10;
+          mem.targetZ = sb.z + (Math.random() - 0.5) * 10;
+        } else {
+          speed = 2.6;
+          if (mem.chantTimer <= 0) {
+            this.handleChant(bot.id, undefined, nowMs);
+            mem.chantTimer = 1.8 + Math.random() * 2.2;
+          }
         }
       } else {
         // Free-roam stroll between landmarks

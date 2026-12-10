@@ -1068,6 +1068,26 @@ function bootstrap(): void {
     return `${m}:${r < 10 ? '0' : ''}${r}`;
   };
 
+  const setHostSpectatorClarity = (enabled: boolean): void => {
+    if (enabled) {
+      if (scene.fog !== null) {
+        scene.fog = null;
+      }
+      if (camera.far < 1000) {
+        camera.far = 1100;
+        camera.updateProjectionMatrix();
+      }
+    } else {
+      if (interiors.getActiveId() === null && scene.fog === null) {
+        scene.fog = new THREE.Fog(city.getFogColor().getHex(), 110, 290);
+      }
+      if (camera.far !== 340) {
+        camera.far = 340;
+        camera.updateProjectionMatrix();
+      }
+    }
+  };
+
   const syncMultiplayerState = (snap: MpRoomSnapshot): void => {
     remotePlayers.syncSnapshot(snap, mpClient.getPlayerId());
 
@@ -1079,9 +1099,13 @@ function bootstrap(): void {
     const me = snap.players.find((p) => p.id === mpClient.getPlayerId());
     if (me) {
       const isBobby = snap.mode === 'infection_tag' && me.role === 'bobby';
+      const carriesPressBag =
+        snap.mode === 'stop_the_press' && snap.stopThePress?.carrierId === me.id;
       player.setBobbyDisguise(isBobby);
-      player.setSpeedMultiplier(isBobby ? 1.13 : 1.0);
-      player.setCarryPlacard(snap.mode === 'grand_march' && !vehicles.getActiveVehicle());
+      player.setSpeedMultiplier(isBobby ? 1.13 : carriesPressBag ? 0.96 : 1.0);
+      player.setCarryPlacard(
+        (snap.mode === 'grand_march' || carriesPressBag) && !vehicles.getActiveVehicle(),
+      );
 
       // Enforce vehicle policy if host switched to foot_only or bicycles_only mid-session
       const activeVeh = vehicles.getActiveVehicle();
@@ -1100,10 +1124,12 @@ function bootstrap(): void {
         }
       }
 
-      // Extra Police Patrols toggle from Host
-      if (snap.settings.extraPolice && !isBobby && store.getState().alertStars < 2) {
+      // Extra Police Patrols toggle from Host (or Soapbox convergence phase!)
+      const soapboxAlert =
+        snap.mode === 'king_of_soapbox' && Boolean(snap.soapbox?.policeConverging);
+      if ((snap.settings.extraPolice || soapboxAlert) && !isBobby && store.getState().alertStars < 2) {
         store.setAlertStars(2);
-      } else if (!snap.settings.extraPolice && store.getState().alertStars > 0) {
+      } else if (!snap.settings.extraPolice && !soapboxAlert && store.getState().alertStars > 0) {
         store.setAlertStars(0);
       }
 
@@ -1141,6 +1167,29 @@ function bootstrap(): void {
         roleBadge = '⚡ RALLY BLITZ';
         roleTone = 'blitz';
         subText = `Race to the ${snap.blitzNodes.length} glowing beacons & press [E] or [Space]!`;
+      } else if (snap.mode === 'turf_war' && snap.turfWar) {
+        const tw = snap.turfWar;
+        roleBadge = me.team === 'suffragist' ? '🔴 SUFFRAGIST' : '🟣 SUFFRAGETTE';
+        roleTone = me.team === 'suffragist' ? 'bobby' : 'march';
+        subText = `Districts 🔴 ${tw.suffragistDistricts} – ${tw.suffragetteDistricts} 🟣 • Chalk [C], Flyers [G], Chant [Space]!`;
+      } else if (snap.mode === 'stop_the_press' && snap.stopThePress) {
+        const stp = snap.stopThePress;
+        if (carriesPressBag) {
+          roleBadge = '📰 YOU HOLD THE BAG!';
+          roleTone = 'march';
+          subText = `Keep moving! Earning +16 pts/sec • ${stp.snatches} snatches so far`;
+        } else {
+          roleBadge = '📰 CHASE THE BAG!';
+          roleTone = 'blitz';
+          subText = stp.carrierName
+            ? `Snatch the Extra Edition from ${stp.carrierName}! Follow the golden pin!`
+            : `Sprint to Market Square to grab the Golden Dispatch Bag!`;
+        }
+      } else if (snap.mode === 'king_of_soapbox' && snap.soapbox) {
+        const sb = snap.soapbox;
+        roleBadge = sb.policeConverging ? '👮 HOLD STAGE!' : `📣 STAGE #${sb.stageNumber}`;
+        roleTone = sb.policeConverging ? 'bobby' : 'blitz';
+        subText = `${sb.stageTitle} • Moves in ${Math.ceil(sb.relocateInSec)}s • Chant [Space] inside ring!`;
       }
 
       if (snap.phase === 'finished' && snap.summary) {
@@ -1169,12 +1218,14 @@ function bootstrap(): void {
     mpClient.disconnect(true);
     remotePlayers.clear();
     hostWhiteboard.hide();
+    setHostSpectatorClarity(false);
     hostFollowId = null;
     mpLastPhase = '';
     player.setBobbyDisguise(false);
     player.setSpeedMultiplier(1.0);
     player.setCarryPlacard(false);
     player.setVisible(true);
+    markers.root.visible = true;
     hud.updateMultiplayerBanner(null);
 
     if (wasHost || mpReturnScreen === 'title') {
@@ -1248,6 +1299,7 @@ function bootstrap(): void {
       if (info.isHost) {
         store.setScreen('host_whiteboard');
         player.setVisible(false);
+        markers.root.visible = false;
         hud.updateMultiplayerBanner(null);
         const label =
           info.transport === 'ws' ? '🌐 Live Server' : '💻 Local Practice / Multi-Tab';
@@ -1440,6 +1492,30 @@ function bootstrap(): void {
               : `[E] Complete ${n.title} (+${n.points} pts)!`;
           }
         }
+      }
+      if (mpSnap?.mode === 'turf_war' && mpSnap.phase === 'active') {
+        markers.setPrompt(null, '');
+        return '[C] Chalk Slogan (+15% Turf)  •  [G] Toss Flyers (+12%)  •  [Space] Chant (+10%)';
+      }
+      if (mpSnap?.mode === 'stop_the_press' && mpSnap.stopThePress && mpSnap.phase === 'active') {
+        const stp = mpSnap.stopThePress;
+        markers.setPrompt(null, '');
+        if (stp.carrierId === mpClient.getPlayerId()) {
+          return '📰 YOU HOLD THE EXTRA EDITION! Keep moving so classmates cannot snatch it!';
+        }
+        const d = Math.round(dist2D(px, pz, stp.x, stp.z));
+        return stp.carrierName
+          ? `Chase ${stp.carrierName} (${d}m) and run close to snatch the Extra Edition!`
+          : `Sprint to the Golden Dispatch Bag in Market Square (${d}m)!`;
+      }
+      if (mpSnap?.mode === 'king_of_soapbox' && mpSnap.soapbox && mpSnap.phase === 'active') {
+        const sb = mpSnap.soapbox;
+        const d = dist2D(px, pz, sb.x, sb.z);
+        markers.setPrompt(null, '');
+        if (d <= sb.radius) {
+          return `[Space / E] Chant on the ${sb.stageTitle} Soapbox (+25 pts)! Moves in ${Math.ceil(sb.relocateInSec)}s`;
+        }
+        return `Race to ${sb.stageTitle} Soapbox (${Math.round(d)}m) — follow the golden beam!`;
       }
     }
 
@@ -1729,40 +1805,104 @@ function bootstrap(): void {
         return;
       }
 
-      // Live Teacher Host Whiteboard Mode (2D Overview Map or 3D Spectator Flyover)
+      // Live Teacher Host Whiteboard Mode (2D Overview Map or fog-free 3D Spectator View)
       if (activeScreen === 'host_whiteboard') {
         remotePlayers.update(dt);
         hostWhiteboard.renderMapFrame(dt);
         hud.update(store.getState(), null, null, 0);
 
         if (hostWhiteboard.isView3D()) {
-          hostSpectatorAngle += dt * 0.22;
-          const followPos = hostFollowId
-            ? remotePlayers.getAvatarPosition(hostFollowId)
-            : null;
-          if (followPos) {
-            const dist = 16;
-            const targetCamX = followPos.x - Math.sin(followPos.heading) * dist;
-            const targetCamZ = followPos.z - Math.cos(followPos.heading) * dist;
-            camera.position.x += (targetCamX - camera.position.x) * Math.min(1, dt * 4);
-            camera.position.y += (11 - camera.position.y) * Math.min(1, dt * 4);
-            camera.position.z += (targetCamZ - camera.position.z) * Math.min(1, dt * 4);
-            camera.lookAt(followPos.x, 1.8, followPos.z);
+          setHostSpectatorClarity(true);
+          hostSpectatorAngle += dt * 0.24;
+          const mpSnap = mpClient.getSnapshot();
+          const smoothLerp = Math.min(1, dt * 3.8);
+
+          // Resolve camera target: specific pupil, smart Action Cam, or crisp high aerial overview
+          let focusTarget: { x: number; z: number; heading?: number; dist: number; height: number } | null = null;
+
+          if (hostFollowId && hostFollowId !== '__action__') {
+            const pPos = remotePlayers.getAvatarPosition(hostFollowId);
+            if (pPos) {
+              focusTarget = { x: pPos.x, z: pPos.z, heading: pPos.heading, dist: 18, height: 12 };
+            }
+          } else if (hostFollowId === '__action__' && mpSnap) {
+            if (mpSnap.mode === 'stop_the_press' && mpSnap.stopThePress) {
+              const stp = mpSnap.stopThePress;
+              const carrierPos = stp.carrierId ? remotePlayers.getAvatarPosition(stp.carrierId) : null;
+              focusTarget = {
+                x: carrierPos?.x ?? stp.x,
+                z: carrierPos?.z ?? stp.z,
+                dist: 34,
+                height: 24,
+              };
+            } else if (mpSnap.mode === 'king_of_soapbox' && mpSnap.soapbox) {
+              focusTarget = {
+                x: mpSnap.soapbox.x,
+                z: mpSnap.soapbox.z,
+                dist: 42,
+                height: 28,
+              };
+            } else if (mpSnap.mode === 'grand_march' && mpSnap.grandMarch) {
+              focusTarget = {
+                x: mpSnap.grandMarch.checkpointPos.x,
+                z: mpSnap.grandMarch.checkpointPos.z,
+                dist: 46,
+                height: 30,
+              };
+            } else if (mpSnap.mode === 'infection_tag') {
+              const bobby = mpSnap.players.find((p) => p.role === 'bobby');
+              const bPos = bobby ? remotePlayers.getAvatarPosition(bobby.id) : null;
+              if (bPos) {
+                focusTarget = { x: bPos.x, z: bPos.z, dist: 32, height: 22 };
+              }
+            } else if (mpSnap.players.length > 0) {
+              // Orbit the centroid of active pupils so the whiteboard always frames the crowd!
+              let sumX = 0;
+              let sumZ = 0;
+              for (const p of mpSnap.players) {
+                sumX += p.x;
+                sumZ += p.z;
+              }
+              focusTarget = {
+                x: sumX / mpSnap.players.length,
+                z: sumZ / mpSnap.players.length,
+                dist: 62,
+                height: 44,
+              };
+            }
+          }
+
+          if (focusTarget) {
+            const desiredX =
+              focusTarget.heading !== undefined
+                ? focusTarget.x - Math.sin(focusTarget.heading) * focusTarget.dist
+                : focusTarget.x + Math.cos(hostSpectatorAngle) * focusTarget.dist;
+            const desiredZ =
+              focusTarget.heading !== undefined
+                ? focusTarget.z - Math.cos(focusTarget.heading) * focusTarget.dist
+                : focusTarget.z + Math.sin(hostSpectatorAngle) * focusTarget.dist;
+            camera.position.x += (desiredX - camera.position.x) * smoothLerp;
+            camera.position.y += (focusTarget.height - camera.position.y) * smoothLerp;
+            camera.position.z += (desiredZ - camera.position.z) * smoothLerp;
+            camera.lookAt(focusTarget.x, 2.2, focusTarget.z);
           } else {
-            const radius = 195;
-            camera.position.set(
-              Math.cos(hostSpectatorAngle) * radius,
-              115,
-              Math.sin(hostSpectatorAngle) * radius,
-            );
+            const radius = 165;
+            const desiredX = Math.cos(hostSpectatorAngle) * radius;
+            const desiredZ = Math.sin(hostSpectatorAngle) * radius;
+            camera.position.x += (desiredX - camera.position.x) * smoothLerp;
+            camera.position.y += (92 - camera.position.y) * smoothLerp;
+            camera.position.z += (desiredZ - camera.position.z) * smoothLerp;
             camera.lookAt(0, 0, 0);
           }
           city.update(dt);
           particles.update(dt, city.chimneyTops);
           renderFrame();
-        } else if (needsStaticRender || screenChanged) {
-          renderFrame();
-          needsStaticRender = false;
+        } else {
+          setHostSpectatorClarity(false);
+          if (needsStaticRender || screenChanged) {
+            renderFrame();
+            needsStaticRender = false;
+          }
         }
         return;
       }
@@ -2053,6 +2193,9 @@ function bootstrap(): void {
       if (!activeVeh) {
         player.triggerWave('placard');
       }
+      if (mpClient.isConnected() && !mpClient.isHost()) {
+        mpClient.sendDeed('leaflet');
+      }
       if (leafletRallyCooldown <= 0) {
         leafletRallyCooldown = 4.0;
         npcs.rallyNearbyCitizens(player.position, 15.0, 2);
@@ -2068,6 +2211,9 @@ function bootstrap(): void {
       soundEngine.playSfx('chalk_scrape');
       npcs.gatherCrowdAround(player.position, 24, 4);
       player.triggerWave('placard');
+      if (mpClient.isConnected() && !mpClient.isHost()) {
+        mpClient.sendDeed('chalk');
+      }
       hud.showToast('Chalked "VOTES FOR WOMEN!" on the Edinburgh flagstones!', 'support');
     }
 
@@ -2691,6 +2837,22 @@ function bootstrap(): void {
             z: n.z,
             color: n.action === 'chant' ? 'purple' : 'green',
           }));
+        } else if (mpSnap.mode === 'stop_the_press' && mpSnap.stopThePress) {
+          const stp = mpSnap.stopThePress;
+          waypointScratch.x = stp.x;
+          waypointScratch.z = stp.z;
+          waypointScratch.color = 'gold';
+          minimapFrameScratch.waypoint = stp.carrierId === myId ? null : waypointScratch;
+          minimapFrameScratch.mpObjectives = [{ x: stp.x, z: stp.z, color: 'gold' }];
+        } else if (mpSnap.mode === 'king_of_soapbox' && mpSnap.soapbox) {
+          const sb = mpSnap.soapbox;
+          waypointScratch.x = sb.x;
+          waypointScratch.z = sb.z;
+          waypointScratch.color = sb.policeConverging ? 'purple' : 'gold';
+          minimapFrameScratch.waypoint = waypointScratch;
+          minimapFrameScratch.mpObjectives = [
+            { x: sb.x, z: sb.z, color: sb.policeConverging ? 'purple' : 'gold' },
+          ];
         } else {
           minimapFrameScratch.waypoint = null;
           minimapFrameScratch.mpObjectives = undefined;

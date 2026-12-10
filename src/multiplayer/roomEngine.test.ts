@@ -183,4 +183,149 @@ describe('ClassroomRoomEngine', () => {
     expect(snap2.blitzNodes.length).toBe(4);
     expect(snap2.blitzNodes.find((n) => n.id === targetNode.id)).toBeUndefined();
   });
+
+  it('runs Turf War: splits teams and captures districts via chalk/leaflets/chants', () => {
+    const { engine, hostId } = setupRoom();
+    const p1 = engine.joinPlayer({
+      name: 'Ava',
+      isHost: false,
+      outfitStyle: 'coat_hat',
+      sashColor: 'wspu_tricolour',
+    });
+    const p2 = engine.joinPlayer({
+      name: 'Leo',
+      isHost: false,
+      outfitStyle: 'tweed_cap',
+      sashColor: 'suffragist_r_w_g',
+    });
+
+    engine.startMode(hostId, 'turf_war', { roundDurationSec: 90 });
+    for (let i = 0; i < 45; i += 1) {
+      engine.tick(0.1, 1000 + i * 100);
+    }
+
+    const snap = engine.getSnapshot();
+    const teams = new Set(snap.players.map((p) => p.team));
+    expect(teams.has('suffragist')).toBe(true);
+    expect(teams.has('suffragette')).toBe(true);
+
+    // Have p1 chalk repeatedly in Princes Parade to capture it
+    const p1State = snap.players.find((p) => p.id === p1.playerId)!;
+    engine.updatePlayerState(p1.playerId, {
+      x: -160,
+      z: -160,
+      heading: 0,
+      speed: 0,
+      vehicleKind: null,
+      district: 'princes_parade',
+    });
+    let now = 8000;
+    for (let k = 0; k < 5; k += 1) {
+      now += 1500;
+      engine.handleDeed(p1.playerId, 'chalk', now);
+    }
+    engine.tick(0.1, now + 100);
+
+    const snap2 = engine.getSnapshot();
+    const ctrl = snap2.turfWar!.districtControl.princes_parade;
+    expect(Math.abs(ctrl)).toBeGreaterThanOrEqual(50);
+    if (p1State.team === 'suffragist') {
+      expect(snap2.turfWar!.suffragistDistricts).toBeGreaterThanOrEqual(1);
+    } else {
+      expect(snap2.turfWar!.suffragetteDistricts).toBeGreaterThanOrEqual(1);
+    }
+    expect(p2.playerId).toBeDefined();
+  });
+
+  it('runs Stop the Press!: picks up Golden Dispatch Bag and allows snatches after cooldown', () => {
+    const { engine, hostId } = setupRoom();
+    const p1 = engine.joinPlayer({
+      name: 'Isla',
+      isHost: false,
+      outfitStyle: 'blouse_boater',
+      sashColor: 'scottish_tartan',
+    });
+    const p2 = engine.joinPlayer({
+      name: 'Rory',
+      isHost: false,
+      outfitStyle: 'tweed_cap',
+      sashColor: 'wspu_tricolour',
+    });
+
+    engine.startMode(hostId, 'stop_the_press', { roundDurationSec: 90 });
+    for (let i = 0; i < 45; i += 1) {
+      engine.tick(0.1, 1000 + i * 100);
+    }
+
+    const bag = engine.getSnapshot().stopThePress!;
+    expect(bag.carrierId).toBeNull();
+
+    // p1 runs to the bag and grabs it
+    engine.updatePlayerState(p1.playerId, {
+      x: bag.x,
+      z: bag.z,
+      heading: 0,
+      speed: 5,
+      vehicleKind: null,
+      district: bag.district,
+    });
+    engine.tick(0.1, 6000);
+    expect(engine.getSnapshot().stopThePress?.carrierId).toBe(p1.playerId);
+
+    // Wait out the 2s steal grace period, then p2 catches up and snatches it
+    for (let i = 0; i < 25; i += 1) {
+      engine.tick(0.1, 6100 + i * 100);
+    }
+    engine.updatePlayerState(p2.playerId, {
+      x: bag.x + 1.0,
+      z: bag.z,
+      heading: 0,
+      speed: 8,
+      vehicleKind: null,
+      district: bag.district,
+    });
+    engine.tick(0.1, 9000);
+    const afterSnatch = engine.getSnapshot().stopThePress!;
+    expect(afterSnatch.carrierId).toBe(p2.playerId);
+    expect(afterSnatch.snatches).toBe(1);
+  });
+
+  it('runs King of the Soapbox: awards holding & chant points and relocates stage after 30s', () => {
+    const { engine, hostId } = setupRoom();
+    const p1 = engine.joinPlayer({
+      name: 'Niamh',
+      isHost: false,
+      outfitStyle: 'fishwife_shawl',
+      sashColor: 'gude_cause_gold',
+    });
+
+    engine.startMode(hostId, 'king_of_soapbox', { roundDurationSec: 120 });
+    for (let i = 0; i < 45; i += 1) {
+      engine.tick(0.1, 1000 + i * 100);
+    }
+
+    const stage1 = engine.getSnapshot().soapbox!;
+    expect(stage1.stageNumber).toBe(1);
+
+    // Move onto Soapbox stage and chant
+    engine.updatePlayerState(p1.playerId, {
+      x: stage1.x,
+      z: stage1.z,
+      heading: 0,
+      speed: 0,
+      vehicleKind: null,
+      district: stage1.district,
+    });
+    engine.handleChant(p1.playerId, 'VOTES FOR WOMEN!', 7000);
+    engine.tick(0.2, 7200);
+    expect(engine.getSnapshot().players[0].score).toBeGreaterThanOrEqual(25);
+
+    // Advance 31 seconds to trigger police convergence & stage relocation
+    for (let i = 0; i < 160; i += 1) {
+      engine.tick(0.2, 7400 + i * 200);
+    }
+    const stage2 = engine.getSnapshot().soapbox!;
+    expect(stage2.stageNumber).toBe(2);
+    expect(stage2.stageTitle).not.toBe(stage1.stageTitle);
+  });
 });

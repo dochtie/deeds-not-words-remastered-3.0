@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { OutfitStyle, SashColor, VehicleKind } from '../types/game';
-import type { MpPlayerRole, MpPlayerState, MpRoomSnapshot } from './protocol';
+import type { MpPlayerRole, MpPlayerState, MpRoomSnapshot, MpTurfTeam } from './protocol';
 
 function wrapAngleDiff(target: number, current: number): number {
   let diff = (target - current) % (Math.PI * 2);
@@ -26,7 +26,12 @@ const SASH_COLORS: Readonly<Record<SashColor, number>> = {
   gude_cause_gold: 0xe2b33c,
 };
 
-function makeLabelTexture(text: string, role: MpPlayerRole): THREE.CanvasTexture | null {
+function makeLabelTexture(
+  text: string,
+  role: MpPlayerRole,
+  team: MpTurfTeam | null = null,
+  hasPressBag = false,
+): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -35,9 +40,27 @@ function makeLabelTexture(text: string, role: MpPlayerRole): THREE.CanvasTexture
   if (!ctx) return null;
 
   ctx.clearRect(0, 0, 256, 64);
-  const bg =
-    role === 'bobby' ? 'rgba(18, 35, 74, 0.92)' : 'rgba(20, 16, 25, 0.86)';
-  const border = role === 'bobby' ? '#e53935' : '#d99b26';
+  let bg = 'rgba(20, 16, 25, 0.86)';
+  let border = '#d99b26';
+  let prefix = '';
+
+  if (role === 'bobby') {
+    bg = 'rgba(18, 35, 74, 0.94)';
+    border = '#e53935';
+    prefix = '★ ';
+  } else if (hasPressBag) {
+    bg = 'rgba(130, 88, 12, 0.95)';
+    border = '#ffeb3b';
+    prefix = '📰 ';
+  } else if (team === 'suffragist') {
+    bg = 'rgba(148, 28, 28, 0.92)';
+    border = '#ff8a80';
+    prefix = '🔴 ';
+  } else if (team === 'suffragette') {
+    bg = 'rgba(92, 24, 134, 0.92)';
+    border = '#ce93d8';
+    prefix = '🟣 ';
+  }
 
   ctx.fillStyle = bg;
   ctx.strokeStyle = border;
@@ -48,11 +71,10 @@ function makeLabelTexture(text: string, role: MpPlayerRole): THREE.CanvasTexture
   ctx.stroke();
 
   ctx.fillStyle = '#faf8f2';
-  ctx.font = 'bold 23px "Segoe UI", Arial, sans-serif';
+  ctx.font = 'bold 22px "Segoe UI", Arial, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const label = role === 'bobby' ? `★ ${text}` : text;
-  ctx.fillText(label.slice(0, 18), 128, 33);
+  ctx.fillText(`${prefix}${text}`.slice(0, 19), 128, 33);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -144,6 +166,8 @@ interface RemoteAvatar {
   speed: number;
   walkPhase: number;
   role: MpPlayerRole;
+  team: MpTurfTeam | null;
+  hasPressBag: boolean;
   name: string;
   outfitStyle: OutfitStyle;
   sashColor: SashColor;
@@ -188,7 +212,7 @@ export class RemotePlayerRenderer {
     scene.add(this.parentGroup);
     this.placardTex = createSharedPlacardTexture();
 
-    // Pool 5 objective beacons (1 for Grand March or up to 4 for District Rally Blitz)
+    // Pool 5 objective beacons (Grand March, District Blitz, Stop the Press, or King of Soapbox)
     for (let i = 0; i < 5; i += 1) {
       const b = this.createBeaconMesh();
       b.group.visible = false;
@@ -215,6 +239,8 @@ export class RemotePlayerRenderer {
 
     const seen = new Set<string>();
     const isGrandMarch = snapshot.mode === 'grand_march';
+    const pressCarrierId =
+      snapshot.mode === 'stop_the_press' ? snapshot.stopThePress?.carrierId ?? null : null;
 
     for (const p of snapshot.players) {
       if (p.id === localPlayerId) continue;
@@ -233,22 +259,28 @@ export class RemotePlayerRenderer {
       av.speed = p.speed;
       av.vehicleKind = p.vehicleKind;
 
-      // Update appearance if role, name, or outfit changed
+      const carriesBag = pressCarrierId !== null && p.id === pressCarrierId;
+      // Update appearance if role, team, carrier status, name, or outfit changed
       if (
         av.role !== p.role ||
+        av.team !== p.team ||
+        av.hasPressBag !== carriesBag ||
         av.outfitStyle !== p.outfitStyle ||
         av.sashColor !== p.sashColor ||
         av.name !== p.name
       ) {
         av.role = p.role;
+        av.team = p.team;
+        av.hasPressBag = carriesBag;
         av.outfitStyle = p.outfitStyle;
         av.sashColor = p.sashColor;
         av.name = p.name;
         this.applyAvatarStyle(av);
       }
 
-      // Show Votes for Women placard during Grand March
-      av.placardGroup.visible = isGrandMarch && p.role !== 'bobby' && !p.vehicleKind;
+      // Show Votes for Women placard during Grand March OR while carrying the Extra Edition
+      av.placardGroup.visible =
+        (isGrandMarch || carriesBag) && p.role !== 'bobby' && !p.vehicleKind;
 
       // Update vehicle props
       av.bikeProp.visible = p.vehicleKind === 'bicycle';
@@ -302,6 +334,23 @@ export class RemotePlayerRenderer {
         b.ringMat.color.setHex(hex);
         b.beamMat.color.setHex(hex);
       });
+    } else if (snapshot.mode === 'stop_the_press' && snapshot.stopThePress) {
+      const stp = snapshot.stopThePress;
+      const b = this.beacons[0];
+      b.group.visible = true;
+      b.group.position.set(stp.x, 0.14, stp.z);
+      b.ring.scale.set(3.8, 3.8, 1);
+      b.ringMat.color.setHex(0xffd54f);
+      b.beamMat.color.setHex(0xffc107);
+    } else if (snapshot.mode === 'king_of_soapbox' && snapshot.soapbox) {
+      const sb = snapshot.soapbox;
+      const b = this.beacons[0];
+      b.group.visible = true;
+      b.group.position.set(sb.x, 0.14, sb.z);
+      b.ring.scale.set(sb.radius, sb.radius, 1);
+      const hex = sb.policeConverging ? 0xe53935 : 0xe6a823;
+      b.ringMat.color.setHex(hex);
+      b.beamMat.color.setHex(hex);
     }
   }
 
@@ -560,6 +609,8 @@ export class RemotePlayerRenderer {
       speed: p.speed,
       walkPhase: 0,
       role: p.role,
+      team: p.team,
+      hasPressBag: false,
       name: p.name,
       outfitStyle: p.outfitStyle,
       sashColor: p.sashColor,
@@ -578,6 +629,20 @@ export class RemotePlayerRenderer {
       av.hatMesh.visible = false;
       av.bobbyHelmet.visible = true;
       av.sashMesh.visible = false;
+    } else if (av.team === 'suffragist') {
+      av.coatMat.color.setHex(0xb71c1c);
+      av.hatMat.color.setHex(0x7f1313);
+      av.sashMat.color.setHex(0x1b7a43);
+      av.hatMesh.visible = true;
+      av.bobbyHelmet.visible = false;
+      av.sashMesh.visible = true;
+    } else if (av.team === 'suffragette') {
+      av.coatMat.color.setHex(0x6a1b9a);
+      av.hatMat.color.setHex(0x4a126e);
+      av.sashMat.color.setHex(0x1b7a43);
+      av.hatMesh.visible = true;
+      av.bobbyHelmet.visible = false;
+      av.sashMesh.visible = true;
     } else {
       const palette = OUTFIT_COLORS[av.outfitStyle] ?? OUTFIT_COLORS.coat_hat;
       av.coatMat.color.setHex(palette.coat);
@@ -590,7 +655,7 @@ export class RemotePlayerRenderer {
 
     const nameMat = av.nameSprite.material as THREE.SpriteMaterial;
     if (nameMat.map) nameMat.map.dispose();
-    nameMat.map = makeLabelTexture(av.name, av.role);
+    nameMat.map = makeLabelTexture(av.name, av.role, av.team, av.hasPressBag);
     nameMat.needsUpdate = true;
   }
 

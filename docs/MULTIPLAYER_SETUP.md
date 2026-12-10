@@ -43,4 +43,7 @@ Production builds get the relay address from `.env.production` (`VITE_MP_SERVER_
 - **Infection Tag (*Cops & Campaigners*)**: 1–3 pupils start wearing Victorian Bobby helmets. Tagged campaigners immediately switch into Bobbies and help hunt the remaining campaigners until time runs out!
 - **Live Class Grand March**: Everyone assembles beneath the Assembly Arch (Royal Mile) and marches together across 5 landmarks to Parliament Square Steps, chanting (`Space`) in unison to fill the Class Unity bar and deliver the Petition!
 - **District Rally Blitz**: 4 live street events pop up across the 6 districts at once — race to complete petition tables, banner drops, and soapbox rallies for points!
-- **Host Whiteboard Mode**: Shows the whole city live on your smartboard with a 1-click switch to **3D City Flyover / Follow-a-Pupil Camera**!
+- **Turf War (*Suffragists vs. Suffragettes*)**: Automatically splits the class into Team Suffragist (Red) and Team Suffragette (Purple). Chalking (`[C]`), tossing flyers (`[G]`), and chanting (`[Space]`) capture all 6 districts in real time on the Whiteboard!
+- **Stop the Press! (*Golden Dispatch*)**: Grab the glowing Extra Edition Dispatch Bag in Market Square to score points every second—any classmate who catches you snatches it right off you!
+- **King of the Soapbox**: Hold the glowing Soapbox Stage and chant (`[Space]`) for bonus points before Constables converge and the stage leaps to a new district every 30 seconds!
+- **Host Whiteboard Mode**: Shows the full city live on your smartboard with a 1-click switch to **Fog-Free 3D City View** (`🎯 Action Cam`, `🏙 Overview`, or follow any pupil!).
