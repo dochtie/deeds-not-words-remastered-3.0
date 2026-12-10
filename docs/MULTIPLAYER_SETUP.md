@@ -11,18 +11,26 @@
 ---
 
 ## 2. Go Live for 30 School Chromebooks (built in — nothing to paste)
-Open the game at **https://beta.mrwilliams.co.uk/**, click **Classroom Multiplayer**, then **Open Host Whiteboard**. Pupils open the same address and type the 4-letter Room Code (or click the **Copy Join Link** you share in Google Classroom).
+Open the game at **https://beta.mrwilliams.co.uk/**, click **Classroom Multiplayer**, enter the **Teacher Password**, then **Open Host Whiteboard**. Pupils open the same address and type the 4-letter Room Code (or click the **Copy Join Link** you share in Google Classroom). They need no password.
 
 The live server is built in. It runs over standard `wss://` on port 443, which passes virtually all UK school Wi-Fi filters.
 
+**One class game at a time, and only the teacher can host:**
+- Hosting a live game needs the teacher password. The server checks it; the game remembers it on the teacher's computer after the first time.
+- Pupils can only join the Room Code that is running. With no game running, they are told to wait for their teacher.
+- Opening the Host Whiteboard with a **new** Room Code ends the game that was running (its pupils are told to ask for the new code). Reopening the **same** code, after a refresh for example, keeps the game and its pupils.
+- **Local Practice & Multi-Tab** mode needs no password: it only runs inside one browser, so it cannot affect the class game.
+
 | Piece | Where it runs | How it updates |
 |---|---|---|
-| The game | Cloudflare Pages project `deeds-not-words-3` (beta.mrwilliams.co.uk) | Automatically on every push to `main` (`npm run build` → `dist`). Other branches get preview links. |
-| Multiplayer relay | Cloudflare Worker `dnw-multiplayer` (`worker/wrangler.jsonc`), routed at `beta.mrwilliams.co.uk/ws`, one Durable Object per room code | By hand, only when the relay changes (`worker/`, `src/multiplayer/roomEngine.ts`, `src/multiplayer/protocol.ts`): `npx wrangler login`, then `npm run deploy:relay` |
+| The game | Cloudflare Pages project `deeds-not-words-3` (beta.mrwilliams.co.uk) | Automatically on every push to `main`. Other branches get preview links. |
+| Multiplayer relay | Cloudflare Worker `dnw-multiplayer` (`worker/wrangler.jsonc`), routed at `beta.mrwilliams.co.uk/ws`, one Durable Object for the class game | Automatically, by the same Pages build (`scripts/cloudflare-pages-build.sh`), so it always matches the game. |
 
 Production builds get the relay address from `.env.production` (`VITE_MP_SERVER_URL=wss://beta.mrwilliams.co.uk`), so the game and every preview link connect to it without anyone pasting anything.
 
-**Run it locally:** `npm run dev:relay` starts the relay at `http://localhost:8787`; in another terminal run `VITE_MP_SERVER_URL=ws://localhost:8787 npm run dev`. (Plain `npm run dev` has no relay: use Local Practice there.)
+**Changing the teacher password:** Cloudflare dashboard → Workers & Pages → `dnw-multiplayer` → Settings → Variables and Secrets → `HOST_PASSWORD`, or `npx wrangler secret put HOST_PASSWORD -c worker/wrangler.jsonc`. It takes effect straight away.
+
+**Run it locally:** put `HOST_PASSWORD=anything` in `worker/.dev.vars` (git-ignored), run `npm run dev:relay` (relay at `http://localhost:8787`), and in another terminal `VITE_MP_SERVER_URL=ws://localhost:8787 npm run dev`. (Plain `npm run dev` has no relay: use Local Practice there.)
 
 **Using a different relay:** type its address into the **Live Classroom Server** box, or add `?server=wss://…` to the link. Clear the box to go back to the built-in server.
 

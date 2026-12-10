@@ -11,3 +11,4 @@ e2e/screenshots/
 display-preview/
 __pycache__/
 .wrangler/
+.dev.vars
