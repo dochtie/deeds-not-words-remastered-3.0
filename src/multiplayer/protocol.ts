@@ -10,9 +10,14 @@ export type MpGameMode =
   | 'free_roam'
   | 'infection_tag'
   | 'grand_march'
-  | 'district_blitz';
+  | 'district_blitz'
+  | 'turf_war'
+  | 'stop_the_press'
+  | 'king_of_soapbox';
 
 export type MpPlayerRole = 'host' | 'campaigner' | 'bobby';
+
+export type MpTurfTeam = 'suffragist' | 'suffragette';
 
 export type MpVehiclePolicy = 'all' | 'bicycles_only' | 'foot_only';
 
@@ -36,6 +41,7 @@ export interface MpPlayerState {
   id: string;
   name: string;
   role: MpPlayerRole;
+  team: MpTurfTeam | null;
   outfitStyle: OutfitStyle;
   sashColor: SashColor;
   x: number;
@@ -250,6 +256,91 @@ export interface MpRoundSummary {
   podium: MpPodiumEntry[];
 }
 
+export interface MpTurfWarState {
+  /** -100 (full Suffragist Red) to +100 (full Suffragette Purple); ±50 captures a district. */
+  districtControl: Record<DistrictId, number>;
+  suffragistDistricts: number;
+  suffragetteDistricts: number;
+  suffragistScore: number;
+  suffragetteScore: number;
+}
+
+export interface MpStopThePressState {
+  x: number;
+  z: number;
+  district: DistrictId;
+  carrierId: string | null;
+  carrierName: string | null;
+  stealCooldownSec: number;
+  snatches: number;
+}
+
+export interface MpSoapboxStage {
+  readonly id: string;
+  readonly title: string;
+  readonly district: DistrictId;
+  readonly x: number;
+  readonly z: number;
+}
+
+export const SOAPBOX_STAGES: readonly MpSoapboxStage[] = [
+  {
+    id: 'sb_market',
+    title: 'Market Square Clocktower',
+    district: 'market_square',
+    x: 124,
+    z: -32,
+  },
+  {
+    id: 'sb_princes',
+    title: 'Princes Gardens Bandstand',
+    district: 'princes_parade',
+    x: -147,
+    z: -120,
+  },
+  {
+    id: 'sb_parliament',
+    title: 'Parliament Square Plaza',
+    district: 'parliament_square',
+    x: 148,
+    z: 148,
+  },
+  {
+    id: 'sb_wspu',
+    title: 'WSPU HQ & Tea Rooms',
+    district: 'wspu_hq',
+    x: -146,
+    z: -12,
+  },
+  {
+    id: 'sb_fleet',
+    title: 'Fleet Press Quarter',
+    district: 'fleet_press',
+    x: 147,
+    z: -184,
+  },
+  {
+    id: 'sb_royal_mile',
+    title: 'Royal Mile Assembly Arch',
+    district: 'royal_mile',
+    x: -100,
+    z: 200,
+  },
+];
+
+export interface MpSoapboxState {
+  x: number;
+  z: number;
+  radius: number;
+  district: DistrictId;
+  stageTitle: string;
+  relocateInSec: number;
+  stageNumber: number;
+  policeConverging: boolean;
+  occupantsCount: number;
+  leaderName: string | null;
+}
+
 export interface MpRoomSnapshot {
   roomCode: string;
   mode: MpGameMode;
@@ -262,6 +353,9 @@ export interface MpRoomSnapshot {
   players: MpPlayerState[];
   grandMarch: MpGrandMarchState | null;
   blitzNodes: MpBlitzNode[];
+  turfWar: MpTurfWarState | null;
+  stopThePress: MpStopThePressState | null;
+  soapbox: MpSoapboxState | null;
   districtScores: Record<DistrictId, number>;
   feed: MpFeedEvent[];
   summary: MpRoundSummary | null;
@@ -287,6 +381,21 @@ export const MODE_LABELS: Readonly<Record<MpGameMode, { title: string; short: st
     title: 'District Rally Blitz',
     short: 'Rally Blitz',
     desc: 'Race across all 6 districts completing live petition tables, banner drops, and soapbox chants before time runs out!',
+  },
+  turf_war: {
+    title: 'Turf War: Suffragists vs. Suffragettes',
+    short: 'Turf War',
+    desc: 'Two teams battle for all 6 districts! Chalk [C], toss leaflets [G], and chant [Space] to paint the city Red or Purple!',
+  },
+  stop_the_press: {
+    title: 'Stop the Press! Golden Dispatch',
+    short: 'Stop the Press',
+    desc: 'Grab the glowing Extra Edition Dispatch Bag to score points every second — classmates can snatch it right off you!',
+  },
+  king_of_soapbox: {
+    title: 'King of the Soapbox',
+    short: 'Soapbox King',
+    desc: 'Hold the moving Soapbox Stage and chant [Space] for bonus points before the stage leaps to a new district!',
   },
 };
 
@@ -336,6 +445,10 @@ export type ClientMessage =
   | {
       type: 'interact';
       nodeId?: string;
+    }
+  | {
+      type: 'deed';
+      kind: 'chalk' | 'leaflet';
     }
   | {
       type: 'host_start_mode';

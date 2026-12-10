@@ -340,6 +340,11 @@ export class MultiplayerClient {
     this.send({ type: 'interact', nodeId });
   }
 
+  sendDeed(kind: 'chalk' | 'leaflet'): void {
+    if (!this.connected || this.isHostFlag) return;
+    this.send({ type: 'deed', kind });
+  }
+
   sendCustomize(outfitStyle: OutfitStyle, sashColor: SashColor, name?: string): void {
     if (!this.connected || this.isHostFlag) return;
     this.send({ type: 'customize', outfitStyle, sashColor, name });
@@ -597,6 +602,9 @@ export class MultiplayerClient {
         break;
       case 'interact':
         engine.handleInteract(peerId, msg.nodeId);
+        break;
+      case 'deed':
+        engine.handleDeed(peerId, msg.kind, Date.now());
         break;
       case 'host_start_mode':
         engine.startMode(peerId, msg.mode, msg.settings);

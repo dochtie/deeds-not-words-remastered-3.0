@@ -578,8 +578,11 @@ export class HudController {
       document.body.classList.toggle('dyslexia-mode', dyslexiaOn);
     }
 
-    // Hide HUD cleanly on Title screen
-    const shouldHideHud = state.screen === 'title';
+    // Hide gameplay HUD cleanly on Title screen, Multiplayer Lobby, and Host Whiteboard Mode
+    const shouldHideHud =
+      state.screen === 'title' ||
+      state.screen === 'host_whiteboard' ||
+      state.screen === 'multiplayer_lobby';
     if (shouldHideHud !== this.lastHidden) {
       this.lastHidden = shouldHideHud;
       this.wrapperEl.classList.toggle('dnw-hud--hidden', shouldHideHud);

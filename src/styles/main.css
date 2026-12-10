@@ -4102,3 +4102,14 @@ body.dnw-challenge-open .dnw-bubble-layer {
   justify-content: center;
   gap: 10px;
 }
+
+/* Turf War Red vs Purple Tug-of-War Bar */
+.dnw-host-bar--turf {
+  background: var(--dnw-purple);
+}
+
+.dnw-host-bar-fill--red {
+  height: 100%;
+  background: #c62828;
+  transition: width 0.2s ease;
+}
