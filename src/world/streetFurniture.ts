@@ -425,6 +425,7 @@ export function createStreetFurniture(placements: readonly FurniturePlacement[])
   const nearGeo: number[] = [];
   const farGeo: number[] = [];
   const isNear: boolean[] = [];
+  const hideRadius: number[] = [];
   const lamps: { x: number; z: number; y: number }[] = [];
   const kioskPositions: Vec2[] = [];
   for (const p of placements) {
@@ -438,6 +439,7 @@ export function createStreetFurniture(placements: readonly FurniturePlacement[])
     nearGeo.push(geoIds.get(p.kind)![0]);
     farGeo.push(geoIds.get(p.kind)![1]);
     isNear.push(false);
+    hideRadius.push(FURNITURE_RADIUS[p.kind] * (p.scale ?? 1) + 0.7);
     if (p.kind === 'gasLamp' || p.kind === 'gasLampBaskets') lamps.push({ x: p.x, z: p.z, y: 3.92 });
     if (p.kind === 'kiosk') kioskPositions.push({ x: p.x, z: p.z });
   }
@@ -448,6 +450,7 @@ export function createStreetFurniture(placements: readonly FurniturePlacement[])
 
   // Distance fade: re-check every few metres of camera travel
   const lastCam = new THREE.Vector3(Infinity, 0, 0);
+  const lastFull = new THREE.Vector3(Infinity, 0, 0);
   const uTime = material.userData.uTime as { value: number };
   return {
     mesh,
@@ -456,12 +459,20 @@ export function createStreetFurniture(placements: readonly FurniturePlacement[])
     kioskPositions,
     update(dt, cameraPos) {
       uTime.value += dt;
-      if (lastCam.distanceToSquared(cameraPos) < 16) return;
+      if (lastCam.distanceToSquared(cameraPos) < 0.09) return;
+      // Full pass (distance fade and detail) every few metres; in between, only the
+      // pieces close enough that the camera could be inside one
+      const full = lastFull.distanceToSquared(cameraPos) >= 16;
       lastCam.copy(cameraPos);
+      if (full) lastFull.copy(cameraPos);
+      const lowCam = cameraPos.y < 9;
       for (let i = 0; i < ids.length; i += 1) {
         const p = placements[i];
         const d = Math.hypot(p.x - cameraPos.x, p.z - cameraPos.z);
-        const show = d < cullDist[i];
+        if (!full && d > 14) continue;
+        // Hide a piece the camera has swung into (a tree crown filling the screen)
+        const inside = lowCam && !p.y && d < hideRadius[i];
+        const show = d < cullDist[i] && !inside;
         if (mesh.getVisibleAt(ids[i]) !== show) mesh.setVisibleAt(ids[i], show);
         const near = d < NEAR_DETAIL;
         if (show && near !== isNear[i]) {
