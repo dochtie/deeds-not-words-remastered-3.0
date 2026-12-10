@@ -13,13 +13,18 @@
 ## 2. Go Live for 30 School Chromebooks (built in — nothing to paste)
 Open the game at **https://beta.mrwilliams.co.uk/**, click **Classroom Multiplayer**, then **Open Host Whiteboard**. Pupils open the same address and type the 4-letter Room Code (or click the **Copy Join Link** you share in Google Classroom).
 
-The live server is part of the game itself: one Cloudflare Worker (`deeds-not-words-3`, configured in `wrangler.jsonc`) serves the game and the multiplayer relay at `wss://beta.mrwilliams.co.uk/ws`, with one Durable Object per room code. The lobby connects to its own address automatically, so there is no Worker URL to deploy or paste. It runs over standard `wss://` on port 443, which passes virtually all UK school Wi-Fi filters.
+The live server is built in. It runs over standard `wss://` on port 443, which passes virtually all UK school Wi-Fi filters.
 
-**How it deploys:** Cloudflare Workers Builds is connected to this repository. Every push to `main` runs `npm run build` and `npx wrangler deploy`, which updates the game and the relay together. To deploy by hand: `npx wrangler login`, then `npm run deploy`.
+| Piece | Where it runs | How it updates |
+|---|---|---|
+| The game | Cloudflare Pages project `deeds-not-words-3` (beta.mrwilliams.co.uk) | Automatically on every push to `main` (`npm run build` → `dist`). Other branches get preview links. |
+| Multiplayer relay | Cloudflare Worker `dnw-multiplayer` (`worker/wrangler.jsonc`), routed at `beta.mrwilliams.co.uk/ws`, one Durable Object per room code | By hand, only when the relay changes (`worker/`, `src/multiplayer/roomEngine.ts`, `src/multiplayer/protocol.ts`): `npx wrangler login`, then `npm run deploy:relay` |
 
-**Run it locally:** `npm run dev:worker` builds the game and serves it with the relay at `http://localhost:8787`. (`npm run dev` is the plain Vite dev server with no relay: use Local Practice there.)
+Production builds get the relay address from `.env.production` (`VITE_MP_SERVER_URL=wss://beta.mrwilliams.co.uk`), so the game and every preview link connect to it without anyone pasting anything.
 
-**Using a different relay:** type its address into the **Live Classroom Server** box, add `?server=wss://…` to the link, or build with `VITE_MP_SERVER_URL=wss://…`. Clear the box to go back to the built-in server.
+**Run it locally:** `npm run dev:relay` starts the relay at `http://localhost:8787`; in another terminal run `VITE_MP_SERVER_URL=ws://localhost:8787 npm run dev`. (Plain `npm run dev` has no relay: use Local Practice there.)
+
+**Using a different relay:** type its address into the **Live Classroom Server** box, or add `?server=wss://…` to the link. Clear the box to go back to the built-in server.
 
 ---
 

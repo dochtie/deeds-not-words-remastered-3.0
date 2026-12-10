@@ -1,0 +1,25 @@
+// Classroom multiplayer relay for Deeds Not Words 3.0.
+//
+// beta.mrwilliams.co.uk is served by the Cloudflare Pages project "deeds-not-words-3",
+// which builds this repo on every push to main. This Worker sits on the same hostname
+// at /ws (one Durable Object per room code), so the game's lobby connects to its own
+// address automatically: nobody has to paste a Worker URL.
+//
+// Pages only rebuilds the game. After changing the relay (worker/ or
+// src/multiplayer/roomEngine.ts / protocol.ts) redeploy it with: npm run deploy:relay
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "dnw-multiplayer",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "routes": [
+    { "pattern": "beta.mrwilliams.co.uk/ws*", "zone_name": "mrwilliams.co.uk" },
+    { "pattern": "beta.mrwilliams.co.uk/health", "zone_name": "mrwilliams.co.uk" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "CLASSROOM_ROOMS", "class_name": "ClassroomRoomDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ClassroomRoomDO"] }],
+  "observability": { "enabled": true }
+}

@@ -1,10 +1,10 @@
 name: Test DEEDS NOT WORDS 3.0
 
 # Deploying is done by Cloudflare, not GitHub:
-# the Worker "deeds-not-words-3" (Workers Builds, connected to this repo) runs
-# `npm run build` and `npx wrangler deploy` on every push to main, and serves the
-# game plus the classroom multiplayer relay at https://beta.mrwilliams.co.uk/.
-# See wrangler.jsonc. This workflow only checks that tests and the build pass.
+# the Cloudflare Pages project "deeds-not-words-3" is connected to this repo and builds
+# main to https://beta.mrwilliams.co.uk/ on every push (other branches get preview links).
+# The multiplayer relay Worker (worker/wrangler.jsonc) is deployed with `npm run deploy:relay`.
+# This workflow only checks that tests and the build pass.
 
 on:
   push:

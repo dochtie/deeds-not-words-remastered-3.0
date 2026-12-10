@@ -12,8 +12,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p worker",
     "display": "node scripts/build-display.mjs",
     "optimize:models": "bash scripts/pull_and_optimize_models.sh",
-    "deploy": "npm run build && wrangler deploy",
-    "dev:worker": "npm run build && wrangler dev"
+    "deploy:relay": "wrangler deploy -c worker/wrangler.jsonc",
+    "dev:relay": "wrangler dev -c worker/wrangler.jsonc"
   },
   "dependencies": {
     "three": "0.187.0"
