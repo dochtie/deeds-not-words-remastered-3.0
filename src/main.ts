@@ -300,6 +300,15 @@ function bootstrap(): void {
       'position:fixed;left:8px;top:8px;z-index:9999;padding:4px 8px;border-radius:6px;background:rgba(20,16,24,.75);color:#fff;font:600 13px/1.2 system-ui,sans-serif;pointer-events:none';
     document.body.appendChild(fpsOverlay);
   }
+  // Mr Williams' secret god mode (type GOD_MODE_CODE during play). Never saved: a reload
+  // or another Chromebook always starts with it off, and pupils' saves are untouched.
+  const godModeBadge = document.createElement('div');
+  godModeBadge.setAttribute('aria-hidden', 'true');
+  godModeBadge.hidden = true;
+  godModeBadge.textContent = 'GOD MODE · Space up · Shift down';
+  godModeBadge.style.cssText =
+    'position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:9999;padding:4px 12px;border-radius:999px;background:rgba(91,31,122,.85);color:#fff;font:700 12px/1.3 system-ui,sans-serif;letter-spacing:.04em;pointer-events:none';
+  document.body.appendChild(godModeBadge);
   let fpsFrameCount = 0;
   let fpsWindowStart = performance.now();
   let lastFrameTime = performance.now();
@@ -1435,6 +1444,18 @@ function bootstrap(): void {
     // === PLAYING STATE ===
     lastRenderedScreen = 'playing';
 
+    if (snap.godModeToggled) {
+      const on = !player.isGodMode();
+      player.setGodMode(on, store.getState().alertStars);
+      godModeBadge.hidden = !on;
+      hud.showToast(on ? 'God mode on: fly with WASD, Space to climb, Shift to descend.' : 'God mode off.', 'info');
+    }
+    if (player.isGodMode() && store.getState().alertStars > 0) {
+      // Untouchable: the police lose interest at once
+      store.setAlertStars(0);
+      city.setAlertBarricades(0);
+    }
+
     if (leafletVisualCooldown > 0) leafletVisualCooldown = Math.max(0, leafletVisualCooldown - dt);
     if (leafletRallyCooldown > 0) leafletRallyCooldown = Math.max(0, leafletRallyCooldown - dt);
     if (chalkCooldown > 0) chalkCooldown = Math.max(0, chalkCooldown - dt);
@@ -2102,6 +2123,7 @@ function bootstrap(): void {
       stateAfterDirector.screen === 'playing' &&
       npcRes.caughtPlayer &&
       !stateAfterDirector.accessibility.noArrestMode &&
+      !player.isGodMode() &&
       !stateAfterDirector.inSafeHouse &&
       stateAfterDirector.alertStars > 0
     ) {
