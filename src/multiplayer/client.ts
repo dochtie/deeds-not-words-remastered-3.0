@@ -47,10 +47,10 @@ const SERVER_URL_STORAGE_KEY = 'dnw_mp_server_url';
 /**
  * The live server the game uses when nobody has typed one in.
  *
- * The production build is served by the same Cloudflare Worker that runs the
- * multiplayer relay (see wrangler.jsonc), so the relay is simply this page's own
- * address: wss://<this host>/ws. A build can point elsewhere with VITE_MP_SERVER_URL.
- * In `vite dev` there is no relay, so the default is empty (Local Practice).
+ * Production builds read VITE_MP_SERVER_URL from .env.production (the relay Worker in
+ * worker/wrangler.jsonc, routed at beta.mrwilliams.co.uk/ws). A production build without
+ * it falls back to this page's own address (wss://<this host>/ws). In `vite dev` the
+ * default is empty (Local Practice) unless VITE_MP_SERVER_URL is set.
  */
 export function getDefaultServerUrl(): string {
   const env = (import.meta as ImportMeta & { env?: Record<string, string | boolean | undefined> })
