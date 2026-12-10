@@ -37,6 +37,7 @@ import { GameStore } from './state/store';
 import { MissionDirector } from './core/missionDirector';
 
 import { createProceduralTextures } from './world/textures';
+import { PaintedTextures } from './world/paintedTextures';
 import { buildEdwardianCity } from './world/cityBuilder';
 import { createWorldMarkers } from './world/markers';
 import { ParticleSystem } from './world/particles';
@@ -254,7 +255,8 @@ function bootstrap(): void {
   // 3. Build 3D World (M2) & Entities (M3)
   // Note: city.root already contains golden-hour HemisphereLight + DirectionalLight
   const textures = createProceduralTextures();
-  const city = buildEdwardianCity(CITY_LAYOUT, textures);
+  const painted = new PaintedTextures();
+  const city = buildEdwardianCity(CITY_LAYOUT, textures, painted);
   const markers = createWorldMarkers(CITY_LAYOUT);
   const particles = new ParticleSystem(textures.chalkSlogan);
 
@@ -262,7 +264,7 @@ function bootstrap(): void {
   const vehicles = new VehicleManager(CITY_LAYOUT);
   const npcs = new NpcManager(CITY_LAYOUT);
   const streetEvents = new StreetEventDirector();
-  const interiors = new IndoorSceneManager();
+  const interiors = new IndoorSceneManager(painted);
 
   scene.add(
     city.root,
@@ -273,6 +275,11 @@ function bootstrap(): void {
     vehicles.root,
     npcs.root,
   );
+
+  // Dev server only: lets tools/preview scripts inspect the scene (draw-call audits)
+  if (import.meta.env.DEV) {
+    (window as unknown as Record<string, unknown>).__dnwDebug = { scene, camera, getRenderer: () => renderer };
+  }
 
   const timingBar = new TimingBarOverlay(document.getElementById('app') ?? document.body);
   const stepChallenge = new StepChallengeOverlay(document.getElementById('app') ?? document.body, {
@@ -300,6 +307,23 @@ function bootstrap(): void {
   let tabHidden = typeof document !== 'undefined' ? document.hidden : false;
   let lastDrawCalls = 0;
   let currentFps = 60;
+  // Teacher check on a classroom Chromebook: add ?fps to the address for a frame counter
+  const fpsOverlay = new URLSearchParams(window.location.search).has('fps') ? document.createElement('div') : null;
+  if (fpsOverlay) {
+    fpsOverlay.setAttribute('aria-hidden', 'true');
+    fpsOverlay.style.cssText =
+      'position:fixed;left:8px;top:8px;z-index:9999;padding:4px 8px;border-radius:6px;background:rgba(20,16,24,.75);color:#fff;font:600 13px/1.2 system-ui,sans-serif;pointer-events:none';
+    document.body.appendChild(fpsOverlay);
+  }
+  // Mr Williams' secret god mode (type GOD_MODE_CODE during play). Never saved: a reload
+  // or another Chromebook always starts with it off, and pupils' saves are untouched.
+  const godModeBadge = document.createElement('div');
+  godModeBadge.setAttribute('aria-hidden', 'true');
+  godModeBadge.hidden = true;
+  godModeBadge.textContent = 'GOD MODE · Space up · Shift down';
+  godModeBadge.style.cssText =
+    'position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:9999;padding:4px 12px;border-radius:999px;background:rgba(91,31,122,.85);color:#fff;font:700 12px/1.3 system-ui,sans-serif;letter-spacing:.04em;pointer-events:none';
+  document.body.appendChild(godModeBadge);
   let fpsFrameCount = 0;
   let fpsWindowStart = performance.now();
   let lastFrameTime = performance.now();
@@ -1719,6 +1743,9 @@ function bootstrap(): void {
       currentFps = Math.round(fpsFrameCount / fpsElapsed);
       fpsFrameCount = 0;
       fpsWindowStart = now;
+      if (fpsOverlay) {
+        fpsOverlay.textContent = `${currentFps} fps · ${lastDrawCalls} draws · ×${(renderer?.getPixelRatio() ?? 1).toFixed(2)}`;
+      }
     }
 
     // Always poll input every frame to drain edge flags cleanly even during modals
@@ -1873,18 +1900,40 @@ function bootstrap(): void {
           }
 
           if (focusTarget) {
-            const desiredX =
+            let desiredX =
               focusTarget.heading !== undefined
                 ? focusTarget.x - Math.sin(focusTarget.heading) * focusTarget.dist
                 : focusTarget.x + Math.cos(hostSpectatorAngle) * focusTarget.dist;
-            const desiredZ =
+            let desiredZ =
               focusTarget.heading !== undefined
                 ? focusTarget.z - Math.cos(focusTarget.heading) * focusTarget.dist
                 : focusTarget.z + Math.sin(hostSpectatorAngle) * focusTarget.dist;
+            let desiredY = focusTarget.height;
+            // Keep the camera out of buildings and monuments. Wide orbiting shots rise above
+            // the rooftops first; otherwise the camera stops short of the first building on
+            // the line from the target to the camera.
+            let clear = 1;
+            if (focusTarget.heading === undefined) {
+              // A wide shot's target (e.g. the middle of the class) can sit inside a block,
+              // so only the camera itself must be clear of buildings.
+              for (const lift of [1, 1.4, 1.9, 2.6]) {
+                desiredY = focusTarget.height * lift;
+                if (!isInsideBuildingVolume(desiredX, desiredY, desiredZ)) break;
+              }
+            } else {
+              clear = hostCameraClearFraction(focusTarget.x, focusTarget.z, desiredX, desiredY, desiredZ);
+            }
+            if (clear < 1) {
+              desiredX = focusTarget.x + (desiredX - focusTarget.x) * clear;
+              desiredZ = focusTarget.z + (desiredZ - focusTarget.z) * clear;
+              desiredY = HOST_CAM_LOOK_HEIGHT + (desiredY - HOST_CAM_LOOK_HEIGHT) * clear;
+              // Snap in rather than glide through the wall
+              camera.position.set(desiredX, desiredY, desiredZ);
+            }
             camera.position.x += (desiredX - camera.position.x) * smoothLerp;
-            camera.position.y += (focusTarget.height - camera.position.y) * smoothLerp;
+            camera.position.y += (desiredY - camera.position.y) * smoothLerp;
             camera.position.z += (desiredZ - camera.position.z) * smoothLerp;
-            camera.lookAt(focusTarget.x, 2.2, focusTarget.z);
+            camera.lookAt(focusTarget.x, HOST_CAM_LOOK_HEIGHT, focusTarget.z);
           } else {
             const radius = 165;
             const desiredX = Math.cos(hostSpectatorAngle) * radius;
@@ -1919,6 +1968,18 @@ function bootstrap(): void {
 
     // === PLAYING STATE ===
     lastRenderedScreen = 'playing';
+
+    if (snap.godModeToggled) {
+      const on = !player.isGodMode();
+      player.setGodMode(on, store.getState().alertStars);
+      godModeBadge.hidden = !on;
+      hud.showToast(on ? 'God mode on: fly with WASD, Space to climb, Shift to descend.' : 'God mode off.', 'info');
+    }
+    if (player.isGodMode() && store.getState().alertStars > 0) {
+      // Untouchable: the police lose interest at once
+      store.setAlertStars(0);
+      city.setAlertBarricades(0);
+    }
 
     if (leafletVisualCooldown > 0) leafletVisualCooldown = Math.max(0, leafletVisualCooldown - dt);
     if (leafletRallyCooldown > 0) leafletRallyCooldown = Math.max(0, leafletRallyCooldown - dt);
@@ -2152,6 +2213,7 @@ function bootstrap(): void {
 
     // Update NPCs (140 Citizens, Bobbies, Inspector MacLeod, Black Marias, Grand March)
     const stateBeforeNpcs = store.getState();
+    npcs.setViewCamera(camera);
     const npcRes = npcs.update(
       dt,
       player.position,
@@ -2639,6 +2701,7 @@ function bootstrap(): void {
       stateAfterDirector.screen === 'playing' &&
       npcRes.caughtPlayer &&
       !stateAfterDirector.accessibility.noArrestMode &&
+      !player.isGodMode() &&
       !stateAfterDirector.inSafeHouse &&
       stateAfterDirector.alertStars > 0
     ) {
@@ -2880,6 +2943,47 @@ function bootstrap(): void {
   };
 
   requestAnimationFrame(tick);
+}
+
+/** Height the host's 3D camera looks at above a pupil or objective. */
+const HOST_CAM_LOOK_HEIGHT = 2.2;
+
+/**
+ * How far along the line from a target (at look height) to a camera position the view
+ * stays clear of buildings, as a fraction (1 = all clear). Roofs count, so a camera
+ * above the rooftops is never pulled in. Never returns less than ~5 m from the target.
+ */
+const HOST_CAM_WALL_MARGIN = 1.2;
+const HOST_CAM_ROOF_MARGIN = 2.5;
+
+/** True when a point is inside a building or monument (including just above its roof). */
+function isInsideBuildingVolume(x: number, y: number, z: number): boolean {
+  for (const b of CITY_LAYOUT.buildings) {
+    if (
+      y < b.height + HOST_CAM_ROOF_MARGIN &&
+      x > b.minX - HOST_CAM_WALL_MARGIN &&
+      x < b.maxX + HOST_CAM_WALL_MARGIN &&
+      z > b.minZ - HOST_CAM_WALL_MARGIN &&
+      z < b.maxZ + HOST_CAM_WALL_MARGIN
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hostCameraClearFraction(tx: number, tz: number, cx: number, cy: number, cz: number): number {
+  const SAMPLES = 24;
+  const len = Math.hypot(cx - tx, cy - HOST_CAM_LOOK_HEIGHT, cz - tz);
+  const minFrac = Math.min(1, 5 / Math.max(0.01, len));
+  for (let i = 1; i <= SAMPLES; i += 1) {
+    const f = i / SAMPLES;
+    const x = tx + (cx - tx) * f;
+    const y = HOST_CAM_LOOK_HEIGHT + (cy - HOST_CAM_LOOK_HEIGHT) * f;
+    const z = tz + (cz - tz) * f;
+    if (isInsideBuildingVolume(x, y, z)) return Math.max(minFrac, (i - 1) / SAMPLES);
+  }
+  return 1;
 }
 
 // v2.2 Offline play: cache the game on the Chromebook after the first visit (production builds only)

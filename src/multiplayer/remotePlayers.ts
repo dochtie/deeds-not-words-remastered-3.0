@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import type { OutfitStyle, SashColor, VehicleKind } from '../types/game';
 import type { MpPlayerRole, MpPlayerState, MpRoomSnapshot, MpTurfTeam } from './protocol';
+import { CHAR_PIVOTS, CharacterCrowd, type CharacterLook } from '../world/entities/storybookCharacter';
+import { constableLook, playerLook } from '../world/entities/characterLooks';
+
+const IDENTITY = new THREE.Matrix4();
+
+/** Turf War team coats over the classmate's own outfit. */
+const TEAM_COATS: Readonly<Record<MpTurfTeam, number>> = {
+  suffragist: 0xb71c1c,
+  suffragette: 0x6a1b9a,
+};
 
 function wrapAngleDiff(target: number, current: number): number {
   let diff = (target - current) % (Math.PI * 2);
@@ -8,23 +18,6 @@ function wrapAngleDiff(target: number, current: number): number {
   if (diff < -Math.PI) diff += Math.PI * 2;
   return diff;
 }
-
-const OUTFIT_COLORS: Readonly<Record<OutfitStyle, { coat: number; hat: number }>> = {
-  coat_hat: { coat: 0x3b2c4a, hat: 0x2f1f3e },
-  blouse_boater: { coat: 0xeadfce, hat: 0xdcc692 },
-  tweed_cap: { coat: 0x5c4f3d, hat: 0x45392a },
-  fishwife_shawl: { coat: 0xc0392b, hat: 0xd6a83a },
-  graduate_gown: { coat: 0x1a1922, hat: 0x141317 },
-  tartan_cloak: { coat: 0xa61e22, hat: 0x1f2a4a },
-};
-
-const SASH_COLORS: Readonly<Record<SashColor, number>> = {
-  wspu_tricolour: 0x6a1b9a,
-  suffragist_r_w_g: 0xb71c1c,
-  scottish_tartan: 0x1b5e3c,
-  wfl_green_gold: 0xd9a520,
-  gude_cause_gold: 0xe2b33c,
-};
 
 function makeLabelTexture(
   text: string,
@@ -146,12 +139,8 @@ interface RemoteAvatar {
   rightLeg: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
-  coatMat: THREE.MeshLambertMaterial;
-  sashMat: THREE.MeshLambertMaterial;
-  hatMesh: THREE.Mesh;
-  hatMat: THREE.MeshLambertMaterial;
-  bobbyHelmet: THREE.Group;
-  sashMesh: THREE.Mesh;
+  /** The storybook character (the same mesh and shader as the player and the city crowds). */
+  character: CharacterCrowd;
   placardGroup: THREE.Group;
   bikeProp: THREE.Group;
   carProp: THREE.Group;
@@ -192,16 +181,6 @@ export class RemotePlayerRenderer {
   private readonly beacons: ObjectiveBeaconMesh[] = [];
   private readonly placardTex: THREE.CanvasTexture | null;
 
-  // Shared geometries for minimal memory footprint on Chromebooks
-  private readonly legGeo = new THREE.BoxGeometry(0.14, 0.48, 0.14);
-  private readonly armGeo = new THREE.BoxGeometry(0.12, 0.42, 0.12);
-  private readonly torsoGeo = new THREE.CylinderGeometry(0.2, 0.25, 0.56, 8);
-  private readonly skirtGeo = new THREE.CylinderGeometry(0.24, 0.34, 0.44, 8);
-  private readonly headGeo = new THREE.SphereGeometry(0.18, 10, 8);
-  private readonly sashGeo = new THREE.BoxGeometry(0.46, 0.08, 0.28);
-  private readonly hatGeo = new THREE.CylinderGeometry(0.28, 0.3, 0.06, 10);
-  private readonly helmetDomeGeo = new THREE.CylinderGeometry(0.14, 0.21, 0.28, 10);
-  private readonly helmetBrimGeo = new THREE.CylinderGeometry(0.24, 0.25, 0.04, 10);
   private readonly shadowGeo = new THREE.CircleGeometry(0.46, 12);
 
   private pulseTime = 0;
@@ -404,6 +383,7 @@ export class RemotePlayerRenderer {
         av.leftArm.rotation.x *= 0.85;
         av.rightArm.rotation.x = av.placardGroup.visible ? -1.1 : av.rightArm.rotation.x * 0.85;
       }
+      this.renderCharacter(av);
     }
 
     // Pulse active multiplayer objective beacons
@@ -440,70 +420,18 @@ export class RemotePlayerRenderer {
     shadow.position.y = 0.04;
     root.add(shadow);
 
-    const coatMat = new THREE.MeshLambertMaterial({ color: 0x3b2c4a });
-    const skinMat = new THREE.MeshLambertMaterial({ color: 0xe8bfa0 });
-    const bootMat = new THREE.MeshLambertMaterial({ color: 0x1c1816 });
-    const sashMat = new THREE.MeshLambertMaterial({ color: 0x6a1b9a });
-    const hatMat = new THREE.MeshLambertMaterial({ color: 0x2f1f3e });
-
-    // Legs
+    // Joint pivots (no meshes: the character shader bends the limbs about these points)
     const leftLeg = new THREE.Group();
-    leftLeg.position.set(-0.11, 0.48, 0);
-    const lLegMesh = new THREE.Mesh(this.legGeo, bootMat);
-    lLegMesh.position.y = -0.24;
-    leftLeg.add(lLegMesh);
-
+    leftLeg.position.copy(CHAR_PIVOTS.leftHip);
     const rightLeg = new THREE.Group();
-    rightLeg.position.set(0.11, 0.48, 0);
-    const rLegMesh = new THREE.Mesh(this.legGeo, bootMat);
-    rLegMesh.position.y = -0.24;
-    rightLeg.add(rLegMesh);
-
-    // Skirt / Coat lower + Torso
-    const skirt = new THREE.Mesh(this.skirtGeo, coatMat);
-    skirt.position.y = 0.62;
-
-    const torso = new THREE.Mesh(this.torsoGeo, coatMat);
-    torso.position.y = 1.06;
-
-    // Campaign Sash
-    const sashMesh = new THREE.Mesh(this.sashGeo, sashMat);
-    sashMesh.position.set(0, 1.08, 0.03);
-    sashMesh.rotation.z = -0.55;
-
-    // Arms
+    rightLeg.position.copy(CHAR_PIVOTS.rightHip);
     const leftArm = new THREE.Group();
-    leftArm.position.set(-0.27, 1.24, 0);
-    const lArmMesh = new THREE.Mesh(this.armGeo, coatMat);
-    lArmMesh.position.y = -0.2;
-    leftArm.add(lArmMesh);
-
+    leftArm.position.copy(CHAR_PIVOTS.leftShoulder);
     const rightArm = new THREE.Group();
-    rightArm.position.set(0.27, 1.24, 0);
-    const rArmMesh = new THREE.Mesh(this.armGeo, coatMat);
-    rArmMesh.position.y = -0.2;
-    rightArm.add(rArmMesh);
+    rightArm.position.copy(CHAR_PIVOTS.rightShoulder);
 
-    // Head
-    const head = new THREE.Mesh(this.headGeo, skinMat);
-    head.position.y = 1.5;
-
-    // Edwardian Campaigner Hat
-    const hatMesh = new THREE.Mesh(this.hatGeo, hatMat);
-    hatMesh.position.y = 1.66;
-
-    // Victorian Bobby Helmet (shown when role === 'bobby')
-    const bobbyHelmet = new THREE.Group();
-    bobbyHelmet.position.y = 1.64;
-    const bobbyMat = new THREE.MeshLambertMaterial({ color: 0x102042 });
-    const brassMat = new THREE.MeshLambertMaterial({ color: 0xe0b23a });
-    const dome = new THREE.Mesh(this.helmetDomeGeo, bobbyMat);
-    dome.position.y = 0.14;
-    const brim = new THREE.Mesh(this.helmetBrimGeo, bobbyMat);
-    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.09, 0.04), brassMat);
-    badge.position.set(0, 0.12, 0.18);
-    bobbyHelmet.add(dome, brim, badge);
-    bobbyHelmet.visible = false;
+    // The storybook classmate: one mesh + one outline, whatever the outfit or role
+    const character = new CharacterCrowd(1, { name: 'remote_player_body', outlineThickness: 0.018 });
 
     // Carried Votes for Women Placard (Grand March)
     const placardGroup = new THREE.Group();
@@ -557,7 +485,7 @@ export class RemotePlayerRenderer {
     carProp.visible = false;
     bodyGroup.add(carProp);
 
-    bodyGroup.add(leftLeg, rightLeg, skirt, torso, sashMesh, leftArm, rightArm, head, hatMesh, bobbyHelmet);
+    bodyGroup.add(leftLeg, rightLeg, leftArm, rightArm, character.mesh);
 
     // Floating Name Tag Sprite
     const nameTex = makeLabelTexture(p.name, p.role);
@@ -589,12 +517,7 @@ export class RemotePlayerRenderer {
       rightLeg,
       leftArm,
       rightArm,
-      coatMat,
-      sashMat,
-      hatMesh,
-      hatMat,
-      bobbyHelmet,
-      sashMesh,
+      character,
       placardGroup,
       bikeProp,
       carProp,
@@ -623,40 +546,30 @@ export class RemotePlayerRenderer {
   }
 
   private applyAvatarStyle(av: RemoteAvatar): void {
-    const isBobby = av.role === 'bobby';
-    if (isBobby) {
-      av.coatMat.color.setHex(0x132448);
-      av.hatMesh.visible = false;
-      av.bobbyHelmet.visible = true;
-      av.sashMesh.visible = false;
-    } else if (av.team === 'suffragist') {
-      av.coatMat.color.setHex(0xb71c1c);
-      av.hatMat.color.setHex(0x7f1313);
-      av.sashMat.color.setHex(0x1b7a43);
-      av.hatMesh.visible = true;
-      av.bobbyHelmet.visible = false;
-      av.sashMesh.visible = true;
-    } else if (av.team === 'suffragette') {
-      av.coatMat.color.setHex(0x6a1b9a);
-      av.hatMat.color.setHex(0x4a126e);
-      av.sashMat.color.setHex(0x1b7a43);
-      av.hatMesh.visible = true;
-      av.bobbyHelmet.visible = false;
-      av.sashMesh.visible = true;
-    } else {
-      const palette = OUTFIT_COLORS[av.outfitStyle] ?? OUTFIT_COLORS.coat_hat;
-      av.coatMat.color.setHex(palette.coat);
-      av.hatMat.color.setHex(palette.hat);
-      av.sashMat.color.setHex(SASH_COLORS[av.sashColor] ?? 0x6a1b9a);
-      av.hatMesh.visible = true;
-      av.bobbyHelmet.visible = false;
-      av.sashMesh.visible = true;
-    }
+    av.character.setLook(0, remoteLook(av));
+    this.renderCharacter(av);
 
     const nameMat = av.nameSprite.material as THREE.SpriteMaterial;
     if (nameMat.map) nameMat.map.dispose();
     nameMat.map = makeLabelTexture(av.name, av.role, av.team, av.hasPressBag);
     nameMat.needsUpdate = true;
+  }
+
+  /** Feeds the pivot angles to the storybook character mesh. */
+  private renderCharacter(av: RemoteAvatar): void {
+    const c = av.character;
+    c.begin();
+    c.push(
+      0,
+      IDENTITY,
+      av.leftLeg.rotation.x,
+      av.rightLeg.rotation.x,
+      av.leftArm.rotation.x,
+      av.rightArm.rotation.x,
+      av.leftArm.rotation.z + 0.05,
+      av.rightArm.rotation.z - 0.05,
+    );
+    c.end();
   }
 
   private createBeaconMesh(): ObjectiveBeaconMesh {
@@ -692,8 +605,19 @@ export class RemotePlayerRenderer {
     const cMat = av.chantSprite.material as THREE.SpriteMaterial;
     if (cMat.map) cMat.map.dispose();
     cMat.dispose();
-    av.coatMat.dispose();
-    av.sashMat.dispose();
-    av.hatMat.dispose();
+    av.character.dispose();
   }
+}
+
+/** How a classmate looks: their own outfit, a Turf War team coat, or a constable when a Bobby. */
+function remoteLook(av: RemoteAvatar): CharacterLook {
+  if (av.role === 'bobby') return constableLook(() => 0.5);
+  if (av.team) {
+    const look = playerLook({
+      outfitStyle: av.outfitStyle,
+      sashColor: av.team === 'suffragist' ? 'suffragist_r_w_g' : 'wspu_tricolour',
+    });
+    return { ...look, colours: { ...look.colours, coat: TEAM_COATS[av.team] } };
+  }
+  return playerLook({ outfitStyle: av.outfitStyle, sashColor: av.sashColor });
 }

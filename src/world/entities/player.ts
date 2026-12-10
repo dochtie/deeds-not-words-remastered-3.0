@@ -1,20 +1,15 @@
 import * as THREE from 'three';
-import type {
-  AlertStars,
-  OutfitStyle,
-  PlayerCustomization,
-  SashColor,
-  Vec2,
-} from '../../types/game';
+import type { AlertStars, PlayerCustomization, Vec2 } from '../../types/game';
 import type { InputSnapshot } from '../../core/input';
 import {
   type CityLayout,
   WORLD_PLAYABLE_LIMIT,
+  findNearestSafePoint,
   isPointInSolidBuilding,
   resolveCircleAABB,
 } from '../cityData';
-import { createFaceTexture } from '../faceTexture';
-import { attachGroupOutlines } from '../outline';
+import { CHAR_PIVOTS, CharacterCrowd } from './storybookCharacter';
+import { constableLook, playerLook } from './characterLooks';
 
 const PLAYER_RADIUS = 0.55;
 const WALK_SPEED = 7.0;
@@ -23,6 +18,10 @@ const ACCEL_RATE = 14.0;
 const DECEL_RATE = 16.0;
 const JUMP_IMPULSE = 5.4;
 const GRAVITY = 16.5;
+/** Secret god mode: fly anywhere, through walls. */
+const FLY_SPEED = 20.0;
+const FLY_CLIMB_SPEED = 11.0;
+const FLY_MAX_HEIGHT = 140;
 
 const CAM_FOOT_DIST = 9.0;
 const CAM_FOOT_PITCH = 0.34;
@@ -47,79 +46,6 @@ function wrapAngleDiff(target: number, current: number): number {
   if (diff > Math.PI) diff -= Math.PI * 2;
   if (diff < -Math.PI) diff += Math.PI * 2;
   return diff;
-}
-
-function createSashTexture(sashColor: SashColor): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  if (sashColor === 'wspu_tricolour') {
-    // Purple, White, Green (WSPU)
-    ctx.fillStyle = '#6A1B9A';
-    ctx.fillRect(0, 0, 64, 22);
-    ctx.fillStyle = '#FAF8F2';
-    ctx.fillRect(0, 22, 64, 20);
-    ctx.fillStyle = '#1B7A43';
-    ctx.fillRect(0, 42, 64, 22);
-  } else if (sashColor === 'suffragist_r_w_g') {
-    // Red, White, Green (NUWSS Suffragist)
-    ctx.fillStyle = '#B71C1C';
-    ctx.fillRect(0, 0, 64, 22);
-    ctx.fillStyle = '#FAF8F2';
-    ctx.fillRect(0, 22, 64, 20);
-    ctx.fillStyle = '#1B7A43';
-    ctx.fillRect(0, 42, 64, 22);
-  } else if (sashColor === 'wfl_green_gold') {
-    // Women's Freedom League: Green, White, Gold
-    ctx.fillStyle = '#1B7A43';
-    ctx.fillRect(0, 0, 64, 22);
-    ctx.fillStyle = '#FAF8F2';
-    ctx.fillRect(0, 22, 64, 20);
-    ctx.fillStyle = '#D9A520';
-    ctx.fillRect(0, 42, 64, 22);
-  } else if (sashColor === 'gude_cause_gold') {
-    // Embroidered gold banner sash with purple borders and little thistles
-    ctx.fillStyle = '#E2B33C';
-    ctx.fillRect(0, 0, 64, 64);
-    ctx.fillStyle = '#5B1E7A';
-    ctx.fillRect(0, 0, 64, 10);
-    ctx.fillRect(0, 54, 64, 10);
-    ctx.fillStyle = '#FFF4C8';
-    ctx.fillRect(0, 10, 64, 2);
-    ctx.fillRect(0, 52, 64, 2);
-    for (let x = 8; x < 64; x += 16) {
-      ctx.fillStyle = '#7A3E9A';
-      ctx.beginPath();
-      ctx.arc(x, 28, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#2E7D46';
-      ctx.fillRect(x - 1, 31, 2, 8);
-    }
-  } else {
-    // Scottish Tartan (Forest Green, Navy, Gold & Crimson checks)
-    ctx.fillStyle = '#1B5E3C';
-    ctx.fillRect(0, 0, 64, 64);
-    ctx.fillStyle = '#1B2F52';
-    ctx.fillRect(0, 0, 64, 18);
-    ctx.fillRect(0, 42, 64, 14);
-    ctx.fillRect(10, 0, 14, 64);
-    ctx.fillRect(42, 0, 14, 64);
-    ctx.fillStyle = '#C62828';
-    ctx.fillRect(0, 26, 64, 6);
-    ctx.fillRect(28, 0, 6, 64);
-    ctx.fillStyle = '#E0B23A';
-    ctx.fillRect(0, 28, 64, 2);
-    ctx.fillRect(30, 0, 2, 64);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 function createPlacardTexture(): THREE.CanvasTexture | null {
@@ -150,97 +76,24 @@ function createPlacardTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
-type PatternKind = 'fishwife_skirt' | 'fishwife_shawl' | 'red_tartan';
 
-function createPatternTexture(kind: PatternKind): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  if (kind === 'fishwife_skirt') {
-    // Bold striped petticoat of the Newhaven / Musselburgh fishwives
-    for (let y = 0; y < 64; y += 8) {
-      ctx.fillStyle = (y / 8) % 2 === 0 ? '#F3E7C4' : '#C0392B';
-      ctx.fillRect(0, y, 64, 8);
-    }
-    ctx.fillStyle = 'rgba(30,40,90,0.55)';
-    for (let y = 3; y < 64; y += 16) ctx.fillRect(0, y, 64, 2);
-  } else if (kind === 'fishwife_shawl') {
-    // Blue-and-white checked shawl
-    ctx.fillStyle = '#F4F1E6';
-    ctx.fillRect(0, 0, 64, 64);
-    ctx.fillStyle = 'rgba(31, 58, 122, 0.75)';
-    for (let i = 0; i < 64; i += 16) {
-      ctx.fillRect(i, 0, 8, 64);
-      ctx.fillRect(0, i, 64, 8);
-    }
-  } else {
-    // Red tartan cloak (crimson ground, green & navy bands, yellow overstripe)
-    ctx.fillStyle = '#A61E22';
-    ctx.fillRect(0, 0, 64, 64);
-    ctx.fillStyle = 'rgba(20, 60, 40, 0.75)';
-    ctx.fillRect(0, 10, 64, 12);
-    ctx.fillRect(10, 0, 12, 64);
-    ctx.fillStyle = 'rgba(20, 28, 70, 0.7)';
-    ctx.fillRect(0, 40, 64, 8);
-    ctx.fillRect(40, 0, 8, 64);
-    ctx.fillStyle = '#E8C547';
-    ctx.fillRect(0, 31, 64, 2);
-    ctx.fillRect(31, 0, 2, 64);
-    ctx.fillStyle = '#F5F0E0';
-    ctx.fillRect(0, 54, 64, 1);
-    ctx.fillRect(54, 0, 1, 64);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
+const IDENTITY = new THREE.Matrix4();
 
 export class PlayerController {
   readonly mesh: THREE.Group;
   position: Vec2;
   heading: number;
 
-  // Articulated rig nodes
+  // Rig: the joint pivots hold the animation angles (and the props in the right hand);
+  // the storybook character mesh reads them every frame (see renderAvatar)
   private readonly bodyGroup: THREE.Group;
   private readonly leftLegPivot: THREE.Group;
   private readonly rightLegPivot: THREE.Group;
   private readonly leftArmPivot: THREE.Group;
   private readonly rightArmPivot: THREE.Group;
-  private readonly coatSkirtMesh: THREE.Mesh;
-  private readonly hatCoatGroup: THREE.Group;
-  private readonly hatBoaterGroup: THREE.Group;
-  private readonly hatCapGroup: THREE.Group;
-  private readonly hatScarfGroup: THREE.Group;
-  private readonly hatMortarGroup: THREE.Group;
-  private readonly hatTamGroup: THREE.Group;
-  private readonly hatBobbyGroup: THREE.Group;
-  private readonly capeMesh: THREE.Mesh;
-  private readonly creelProp: THREE.Group;
-  private readonly capeMat: THREE.MeshLambertMaterial;
-  private readonly patternTextures: Record<PatternKind, THREE.CanvasTexture | null>;
+  private readonly avatar: CharacterCrowd;
   private readonly megaphoneProp: THREE.Mesh;
   private readonly placardProp: THREE.Group;
-
-  // Shared materials updated in applyCustomization
-  private readonly torsoMat: THREE.MeshLambertMaterial;
-  private readonly skirtMat: THREE.MeshLambertMaterial;
-  private readonly sleeveMat: THREE.MeshLambertMaterial;
-  private readonly sashMat: THREE.MeshLambertMaterial;
-  private readonly sashTextures: Record<SashColor, THREE.CanvasTexture | null>;
-
-  // Classroom Multiplayer cosmetics & speed overrides
-  private lastCustomization: PlayerCustomization;
-  private bobbyDisguise = false;
-  private speedMultiplier = 1;
-  private carryPlacard = false;
 
   /** Set when a foot lands; read & cleared by consumeFootstep() for the sound engine. */
   private footstepPending = false;
@@ -254,9 +107,17 @@ export class PlayerController {
   private velZ = 0;
   private jumpHeight = 0;
   private jumpVel = 0;
+  private godMode = false;
+  private flyHeight = 0;
   private walkPhase = 0;
   private waveTimer = 0;
   private waveKind: 'megaphone' | 'placard' = 'placard';
+
+  // Classroom Multiplayer: Infection Tag disguise, speed boosts and carried placards
+  private lastCustomization: PlayerCustomization;
+  private bobbyDisguise = false;
+  private speedMultiplier = 1;
+  private carryPlacard = false;
 
   // Chase camera state (zero per-frame allocations)
   private camYaw: number;
@@ -276,34 +137,8 @@ export class PlayerController {
     this.mesh = new THREE.Group();
     this.mesh.name = 'player_avatar';
 
-    // Shared materials (low draw calls, MeshLambertMaterial for Chromebook 60fps)
-    this.torsoMat = new THREE.MeshLambertMaterial({ color: 0x2e354f });
-    this.skirtMat = new THREE.MeshLambertMaterial({ color: 0x252b40 });
-    this.sleeveMat = new THREE.MeshLambertMaterial({ color: 0x2e354f });
-    this.sashMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    const skinMat = new THREE.MeshLambertMaterial({ color: 0xe8bfa0 });
-    const bootMat = new THREE.MeshLambertMaterial({ color: 0x241d19 });
-    const hairMat = new THREE.MeshLambertMaterial({ color: 0x3b281c });
     const brassMat = new THREE.MeshLambertMaterial({ color: 0xd4a437 });
     const woodMat = new THREE.MeshLambertMaterial({ color: 0x6d4c33 });
-    const plumHatMat = new THREE.MeshLambertMaterial({ color: 0x4b1d66 });
-    const strawHatMat = new THREE.MeshLambertMaterial({ color: 0xe6cb88 });
-    const tweedCapMat = new THREE.MeshLambertMaterial({ color: 0x5d4a37 });
-    const ribbonMat = new THREE.MeshLambertMaterial({ color: 0x1b7a43 });
-
-    this.sashTextures = {
-      wspu_tricolour: createSashTexture('wspu_tricolour'),
-      suffragist_r_w_g: createSashTexture('suffragist_r_w_g'),
-      scottish_tartan: createSashTexture('scottish_tartan'),
-      wfl_green_gold: createSashTexture('wfl_green_gold'),
-      gude_cause_gold: createSashTexture('gude_cause_gold'),
-    };
-    this.patternTextures = {
-      fishwife_skirt: createPatternTexture('fishwife_skirt'),
-      fishwife_shawl: createPatternTexture('fishwife_shawl'),
-      red_tartan: createPatternTexture('red_tartan'),
-    };
-    this.capeMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
 
     // Ground contact shadow (no realtime shadow map needed)
     const shadowMat = new THREE.MeshBasicMaterial({
@@ -321,66 +156,30 @@ export class PlayerController {
     this.bodyGroup = new THREE.Group();
     this.mesh.add(this.bodyGroup);
 
-    // Articulated Legs
-    const legGeo = new THREE.BoxGeometry(0.15, 0.66, 0.17);
+    // Joint pivots (no meshes: the character shader bends the limbs about these points)
     this.leftLegPivot = new THREE.Group();
-    this.leftLegPivot.position.set(0.11, 0.66, 0);
-    const leftLegMesh = new THREE.Mesh(legGeo, bootMat);
-    leftLegMesh.position.y = -0.33;
-    this.leftLegPivot.add(leftLegMesh);
-    this.bodyGroup.add(this.leftLegPivot);
-
+    this.leftLegPivot.position.copy(CHAR_PIVOTS.leftHip);
     this.rightLegPivot = new THREE.Group();
-    this.rightLegPivot.position.set(-0.11, 0.66, 0);
-    const rightLegMesh = new THREE.Mesh(legGeo, bootMat);
-    rightLegMesh.position.y = -0.33;
-    this.rightLegPivot.add(rightLegMesh);
-    this.bodyGroup.add(this.rightLegPivot);
-
-    // Edwardian Coat / Walking Skirt
-    this.coatSkirtMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.22, 0.35, 0.64, 8),
-      this.skirtMat,
-    );
-    this.coatSkirtMesh.position.y = 0.56;
-    this.bodyGroup.add(this.coatSkirtMesh);
-
-    // Upper Torso
-    const torsoMesh = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.52, 0.25), this.torsoMat);
-    torsoMesh.position.y = 1.04;
-    this.bodyGroup.add(torsoMesh);
-
-    // Diagonal Suffrage Sash
-    const sashMesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.11, 0.28), this.sashMat);
-    sashMesh.position.set(0, 1.05, 0.005);
-    sashMesh.rotation.z = -0.62;
-    this.bodyGroup.add(sashMesh);
-
-    // Articulated Arms
-    const armGeo = new THREE.BoxGeometry(0.13, 0.52, 0.14);
+    this.rightLegPivot.position.copy(CHAR_PIVOTS.rightHip);
     this.leftArmPivot = new THREE.Group();
-    this.leftArmPivot.position.set(0.29, 1.24, 0);
-    const leftArmMesh = new THREE.Mesh(armGeo, this.sleeveMat);
-    leftArmMesh.position.y = -0.22;
-    this.leftArmPivot.add(leftArmMesh);
-    this.bodyGroup.add(this.leftArmPivot);
-
+    this.leftArmPivot.position.copy(CHAR_PIVOTS.leftShoulder);
     this.rightArmPivot = new THREE.Group();
-    this.rightArmPivot.position.set(-0.29, 1.24, 0);
-    const rightArmMesh = new THREE.Mesh(armGeo, this.sleeveMat);
-    rightArmMesh.position.y = -0.22;
-    this.rightArmPivot.add(rightArmMesh);
-    this.bodyGroup.add(this.rightArmPivot);
+    this.rightArmPivot.position.copy(CHAR_PIVOTS.rightShoulder);
+    this.bodyGroup.add(this.leftLegPivot, this.rightLegPivot, this.leftArmPivot, this.rightArmPivot);
+
+    // The storybook avatar: one mesh + one outline, whatever the outfit
+    this.avatar = new CharacterCrowd(1, { name: 'player_avatar_body', outlineThickness: 0.018 });
+    this.bodyGroup.add(this.avatar.mesh);
 
     // Wave Props attached to Right Arm (hidden until triggerWave)
     this.megaphoneProp = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.38, 8), brassMat);
     this.megaphoneProp.rotation.x = -Math.PI / 2;
-    this.megaphoneProp.position.set(0, -0.44, 0.22);
+    this.megaphoneProp.position.set(0, -0.5, 0.22);
     this.megaphoneProp.visible = false;
     this.rightArmPivot.add(this.megaphoneProp);
 
     this.placardProp = new THREE.Group();
-    this.placardProp.position.set(0, -0.42, 0.08);
+    this.placardProp.position.set(0, -0.5, 0.08);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.85, 6), woodMat);
     pole.position.y = 0.25;
     this.placardProp.add(pole);
@@ -395,254 +194,28 @@ export class PlayerController {
     this.placardProp.visible = false;
     this.rightArmPivot.add(this.placardProp);
 
-    // Helper to merge rigid sub-meshes with vertex colors (saves 3 draw calls on player avatar)
-    const mergeColoredParts = (
-      parts: readonly { geo: THREE.BufferGeometry; color: number }[],
-    ): THREE.BufferGeometry => {
-      const items: { geo: THREE.BufferGeometry; color: THREE.Color }[] = [];
-      let total = 0;
-      for (let i = 0; i < parts.length; i += 1) {
-        const src = parts[i].geo;
-        const ni = src.index ? src.toNonIndexed() : src.clone();
-        if (!ni.getAttribute('normal')) ni.computeVertexNormals();
-        total += ni.getAttribute('position').count;
-        items.push({ geo: ni, color: new THREE.Color(parts[i].color) });
-        src.dispose();
-      }
-      const posArr = new Float32Array(total * 3);
-      const normArr = new Float32Array(total * 3);
-      const colArr = new Float32Array(total * 3);
-      let off = 0;
-      for (let p = 0; p < items.length; p += 1) {
-        const { geo, color } = items[p];
-        const pos = geo.getAttribute('position');
-        const norm = geo.getAttribute('normal');
-        for (let i = 0; i < pos.count; i += 1) {
-          const idx = (off + i) * 3;
-          posArr[idx] = pos.getX(i);
-          posArr[idx + 1] = pos.getY(i);
-          posArr[idx + 2] = pos.getZ(i);
-          normArr[idx] = norm.getX(i);
-          normArr[idx + 1] = norm.getY(i);
-          normArr[idx + 2] = norm.getZ(i);
-          colArr[idx] = color.r;
-          colArr[idx + 1] = color.g;
-          colArr[idx + 2] = color.b;
-        }
-        off += pos.count;
-        geo.dispose();
-      }
-      const merged = new THREE.BufferGeometry();
-      merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-      merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
-      merged.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
-      return merged;
-    };
-
-    const vertexColorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-
-    // Head with a painted face (eyes, brows, smile, rosy cheeks, swept hair) + hair bun
-    const faceTex = createFaceTexture({ skin: '#e8bfa0', hair: '#3b281c', size: 256 });
-    const headMat = new THREE.MeshLambertMaterial({
-      color: faceTex ? 0xffffff : skinMat.color.getHex(),
-      map: faceTex,
-    });
-    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.185, 18, 12), headMat);
-    headMesh.position.y = 1.48;
-    headMesh.name = 'player_head';
-    this.bodyGroup.add(headMesh);
-    const bunMesh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), hairMat);
-    bunMesh.position.set(0, 1.47, -0.16);
-    this.bodyGroup.add(bunMesh);
-
-    // Shoulder cape / shawl (tartan cloak & fishwife outfits)
-    this.capeMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.2, 0.42, 0.6, 12, 1, true),
-      this.capeMat,
-    );
-    this.capeMesh.position.y = 1.02;
-    this.capeMesh.visible = false;
-    this.bodyGroup.add(this.capeMesh);
-
-    // Fishwife's wicker creel (basket) carried on the back
-    this.creelProp = new THREE.Group();
-    const creelMat = new THREE.MeshLambertMaterial({ color: 0x9a7444 });
-    const creel = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.17, 0.42, 8, 1, true), creelMat);
-    creelMat.side = THREE.DoubleSide;
-    creel.position.set(0, 1.0, -0.3);
-    this.creelProp.add(creel);
-    const creelBand = new THREE.Mesh(
-      new THREE.TorusGeometry(0.2, 0.025, 4, 10),
-      new THREE.MeshLambertMaterial({ color: 0x5e4426 }),
-    );
-    creelBand.rotation.x = Math.PI / 2;
-    creelBand.position.set(0, 1.18, -0.3);
-    this.creelProp.add(creelBand);
-    this.creelProp.visible = false;
-    this.bodyGroup.add(this.creelProp);
-
-    // 3 Edwardian Hat Variants (1 merged draw call each; only one visible at a time)
-    this.hatCoatGroup = new THREE.Group();
-    this.hatCoatGroup.position.y = 1.63;
-    const wideBrimGeo = new THREE.CylinderGeometry(0.36, 0.38, 0.04, 10);
-    const hatCrownGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.16, 8);
-    hatCrownGeo.translate(0, 0.09, 0);
-    const hatFeatherGeo = new THREE.BoxGeometry(0.05, 0.18, 0.14);
-    hatFeatherGeo.rotateZ(-0.35);
-    hatFeatherGeo.translate(0.17, 0.15, -0.02);
-    this.hatCoatGroup.add(
-      new THREE.Mesh(
-        mergeColoredParts([
-          { geo: wideBrimGeo, color: plumHatMat.color.getHex() },
-          { geo: hatCrownGeo, color: plumHatMat.color.getHex() },
-          { geo: hatFeatherGeo, color: ribbonMat.color.getHex() },
-        ]),
-        vertexColorMat,
-      ),
-    );
-    this.bodyGroup.add(this.hatCoatGroup);
-
-    this.hatBoaterGroup = new THREE.Group();
-    this.hatBoaterGroup.position.y = 1.64;
-    const boaterBrimGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.03, 10);
-    const boaterCrownGeo = new THREE.CylinderGeometry(0.19, 0.19, 0.11, 10);
-    boaterCrownGeo.translate(0, 0.065, 0);
-    const boaterBandGeo = new THREE.CylinderGeometry(0.198, 0.198, 0.035, 10);
-    boaterBandGeo.translate(0, 0.04, 0);
-    this.hatBoaterGroup.add(
-      new THREE.Mesh(
-        mergeColoredParts([
-          { geo: boaterBrimGeo, color: strawHatMat.color.getHex() },
-          { geo: boaterCrownGeo, color: strawHatMat.color.getHex() },
-          { geo: boaterBandGeo, color: ribbonMat.color.getHex() },
-        ]),
-        vertexColorMat,
-      ),
-    );
-    this.bodyGroup.add(this.hatBoaterGroup);
-
-    this.hatCapGroup = new THREE.Group();
-    this.hatCapGroup.position.y = 1.63;
-    const capTopGeo = new THREE.CylinderGeometry(0.22, 0.19, 0.1, 8);
-    capTopGeo.translate(0, 0.04, 0);
-    const capPeakGeo = new THREE.BoxGeometry(0.24, 0.03, 0.16);
-    capPeakGeo.translate(0, 0.01, 0.18);
-    this.hatCapGroup.add(
-      new THREE.Mesh(
-        mergeColoredParts([
-          { geo: capTopGeo, color: tweedCapMat.color.getHex() },
-          { geo: capPeakGeo, color: tweedCapMat.color.getHex() },
-        ]),
-        vertexColorMat,
-      ),
-    );
-    this.bodyGroup.add(this.hatCapGroup);
-
-    // Fishwife's knotted headscarf
-    this.hatScarfGroup = new THREE.Group();
-    this.hatScarfGroup.position.y = 1.5;
-    const scarfGeo = new THREE.SphereGeometry(0.205, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
-    scarfGeo.rotateX(-0.35);
-    const knotGeo = new THREE.SphereGeometry(0.06, 6, 4);
-    knotGeo.translate(0, -0.06, -0.2);
-    this.hatScarfGroup.add(
-      new THREE.Mesh(
-        mergeColoredParts([
-          { geo: scarfGeo, color: 0xd6a83a },
-          { geo: knotGeo, color: 0xb8892a },
-        ]),
-        vertexColorMat,
-      ),
-    );
-    this.bodyGroup.add(this.hatScarfGroup);
-
-    // Graduate's mortarboard with gold tassel
-    this.hatMortarGroup = new THREE.Group();
-    this.hatMortarGroup.position.y = 1.62;
-    const mortarCapGeo = new THREE.CylinderGeometry(0.19, 0.2, 0.1, 10);
-    mortarCapGeo.translate(0, 0.02, 0);
-    const mortarBoardGeo = new THREE.BoxGeometry(0.46, 0.03, 0.46);
-    mortarBoardGeo.rotateY(Math.PI / 4);
-    mortarBoardGeo.translate(0, 0.085, 0);
-    const tasselGeo = new THREE.BoxGeometry(0.025, 0.16, 0.025);
-    tasselGeo.translate(0.2, 0.02, 0.04);
-    this.hatMortarGroup.add(
-      new THREE.Mesh(
-        mergeColoredParts([
-          { geo: mortarCapGeo, color: 0x141317 },
-          { geo: mortarBoardGeo, color: 0x1b1a20 },
-          { geo: tasselGeo, color: 0xd9a520 },
-        ]),
-        vertexColorMat,
-      ),
-    );
-    this.bodyGroup.add(this.hatMortarGroup);
-
-    // Tam o' shanter with red toorie
-    this.hatTamGroup = new THREE.Group();
-    this.hatTamGroup.position.y = 1.62;
-    const tamGeo = new THREE.SphereGeometry(0.25, 12, 6);
-    tamGeo.scale(1, 0.32, 1);
-    tamGeo.translate(0.03, 0.05, -0.02);
-    const tamBandGeo = new THREE.CylinderGeometry(0.19, 0.19, 0.05, 10);
-    const tooryGeo = new THREE.SphereGeometry(0.05, 6, 4);
-    tooryGeo.translate(0.03, 0.14, -0.02);
-    this.hatTamGroup.add(
-      new THREE.Mesh(
-        mergeColoredParts([
-          { geo: tamGeo, color: 0x1f2a4a },
-          { geo: tamBandGeo, color: 0xa61e22 },
-          { geo: tooryGeo, color: 0xc0392b },
-        ]),
-        vertexColorMat,
-      ),
-    );
-    this.bodyGroup.add(this.hatTamGroup);
-
-    // Victorian Bobby Helmet (for Infection Tag multiplayer mode)
-    this.hatBobbyGroup = new THREE.Group();
-    this.hatBobbyGroup.position.y = 1.62;
-    const bobbyDomeGeo = new THREE.CylinderGeometry(0.14, 0.21, 0.28, 10);
-    bobbyDomeGeo.translate(0, 0.14, 0);
-    const bobbyBrimGeo = new THREE.CylinderGeometry(0.24, 0.26, 0.04, 10);
-    const bobbyBadgeGeo = new THREE.BoxGeometry(0.08, 0.09, 0.04);
-    bobbyBadgeGeo.translate(0, 0.12, 0.18);
-    this.hatBobbyGroup.add(
-      new THREE.Mesh(
-        mergeColoredParts([
-          { geo: bobbyDomeGeo, color: 0x102042 },
-          { geo: bobbyBrimGeo, color: 0x102042 },
-          { geo: bobbyBadgeGeo, color: 0xe0b23a },
-        ]),
-        vertexColorMat,
-      ),
-    );
-    this.hatBobbyGroup.visible = false;
-    this.bodyGroup.add(this.hatBobbyGroup);
-
-    // v2.2 ink outlines on the avatar's body parts (not the floor shadow or props)
-    attachGroupOutlines(
-      this.bodyGroup,
-      0.018,
-      (m) =>
-        m !== this.megaphoneProp &&
-        !this.placardProp.children.includes(m) &&
-        (m.material as THREE.Material).side !== THREE.DoubleSide,
-    );
-
     this.lastCustomization = { ...customization };
     this.applyCustomization(customization);
     this.syncMeshTransform();
+  }
+
+  applyCustomization(customization: PlayerCustomization): void {
+    this.lastCustomization = { ...customization };
+    if (this.bobbyDisguise) return;
+    this.avatar.setLook(0, playerLook(customization));
+    this.renderAvatar();
   }
 
   getHorizontalSpeed(): number {
     return Math.hypot(this.velX, this.velZ);
   }
 
+  /** Multiplayer speed boosts and slows (clamped to 0.5x–1.8x). */
   setSpeedMultiplier(mult: number): void {
     this.speedMultiplier = clamp(mult, 0.5, 1.8);
   }
 
+  /** Holds the placard up while carrying it (multiplayer mini-games). */
   setCarryPlacard(active: boolean): void {
     this.carryPlacard = active;
     if (active) {
@@ -652,138 +225,33 @@ export class PlayerController {
     }
   }
 
+  /** Infection Tag: dresses the player as a storybook constable (a Bobby). */
   setBobbyDisguise(active: boolean): void {
     if (this.bobbyDisguise === active) return;
     this.bobbyDisguise = active;
     if (active) {
-      this.hatCoatGroup.visible = false;
-      this.hatBoaterGroup.visible = false;
-      this.hatCapGroup.visible = false;
-      this.hatScarfGroup.visible = false;
-      this.hatMortarGroup.visible = false;
-      this.hatTamGroup.visible = false;
-      this.hatBobbyGroup.visible = true;
-      this.capeMesh.visible = false;
-      this.creelProp.visible = false;
-      this.torsoMat.map = null;
-      this.torsoMat.color.setHex(0x132448);
-      this.torsoMat.needsUpdate = true;
-      this.skirtMat.map = null;
-      this.skirtMat.color.setHex(0x0f1c38);
-      this.skirtMat.needsUpdate = true;
-      this.sleeveMat.map = null;
-      this.sleeveMat.color.setHex(0x132448);
-      this.sleeveMat.needsUpdate = true;
-      this.sashMat.map = null;
-      this.sashMat.color.setHex(0x132448);
-      this.sashMat.needsUpdate = true;
-      this.coatSkirtMesh.scale.set(0.88, 0.78, 0.88);
+      this.avatar.setLook(0, constableLook(() => 0.5));
+      this.renderAvatar();
     } else {
-      this.hatBobbyGroup.visible = false;
       this.applyCustomization(this.lastCustomization);
     }
   }
 
-  applyCustomization(customization: PlayerCustomization): void {
-    this.lastCustomization = { ...customization };
-    if (this.bobbyDisguise) return;
-    this.hatBobbyGroup.visible = false;
-    const style: OutfitStyle = customization.outfitStyle;
-    const sash: SashColor = customization.sashColor;
-
-    // Outfit palette & silhouette
-    const hats: Record<'coat' | 'boater' | 'cap' | 'scarf' | 'mortar' | 'tam', THREE.Group> = {
-      coat: this.hatCoatGroup,
-      boater: this.hatBoaterGroup,
-      cap: this.hatCapGroup,
-      scarf: this.hatScarfGroup,
-      mortar: this.hatMortarGroup,
-      tam: this.hatTamGroup,
-    };
-    const showHat = (which: keyof typeof hats): void => {
-      for (const key of Object.keys(hats) as (keyof typeof hats)[]) {
-        hats[key].visible = key === which;
-      }
-    };
-    const setMap = (mat: THREE.MeshLambertMaterial, tex: THREE.CanvasTexture | null, color: number): void => {
-      mat.map = tex;
-      mat.color.setHex(tex ? 0xffffff : color);
-      mat.needsUpdate = true;
-    };
-
-    this.capeMesh.visible = false;
-    this.creelProp.visible = false;
-    setMap(this.torsoMat, null, 0x2e354f);
-    setMap(this.skirtMat, null, 0x232940);
-    setMap(this.sleeveMat, null, 0x2e354f);
-
-    if (style === 'coat_hat') {
-      this.coatSkirtMesh.scale.set(1.0, 1.0, 1.0);
-      showHat('coat');
-    } else if (style === 'blouse_boater') {
-      setMap(this.torsoMat, null, 0xf2ede0);
-      setMap(this.skirtMat, null, 0x1d4d3a);
-      setMap(this.sleeveMat, null, 0xf2ede0);
-      this.coatSkirtMesh.scale.set(1.06, 1.02, 1.06);
-      showHat('boater');
-    } else if (style === 'tweed_cap') {
-      setMap(this.torsoMat, null, 0x6e5842);
-      setMap(this.skirtMat, null, 0x3a4a3a);
-      setMap(this.sleeveMat, null, 0x6e5842);
-      this.coatSkirtMesh.scale.set(0.86, 0.72, 0.86);
-      showHat('cap');
-    } else if (style === 'fishwife_shawl') {
-      setMap(this.torsoMat, null, 0x263a63);
-      setMap(this.skirtMat, this.patternTextures.fishwife_skirt, 0xc0392b);
-      setMap(this.sleeveMat, null, 0x263a63);
-      setMap(this.capeMat, this.patternTextures.fishwife_shawl, 0x1f3a7a);
-      this.capeMesh.visible = true;
-      this.capeMesh.scale.set(1, 0.75, 1);
-      this.capeMesh.position.y = 1.1;
-      this.creelProp.visible = true;
-      this.coatSkirtMesh.scale.set(1.12, 1.0, 1.12);
-      showHat('scarf');
-    } else if (style === 'graduate_gown') {
-      setMap(this.torsoMat, null, 0x17161c);
-      setMap(this.skirtMat, null, 0x141318);
-      setMap(this.sleeveMat, null, 0x1c1b22);
-      setMap(this.capeMat, null, 0x6a1b9a);
-      // A short coloured academic hood over the shoulders
-      this.capeMesh.visible = true;
-      this.capeMesh.scale.set(0.92, 0.42, 0.92);
-      this.capeMesh.position.y = 1.2;
-      this.coatSkirtMesh.scale.set(1.08, 1.12, 1.08);
-      showHat('mortar');
-    } else {
-      // tartan_cloak
-      setMap(this.torsoMat, null, 0x24324a);
-      setMap(this.skirtMat, null, 0x1d3b2c);
-      setMap(this.sleeveMat, this.patternTextures.red_tartan, 0xa61e22);
-      setMap(this.capeMat, this.patternTextures.red_tartan, 0xa61e22);
-      this.capeMesh.visible = true;
-      this.capeMesh.scale.set(1, 1, 1);
-      this.capeMesh.position.y = 1.02;
-      this.coatSkirtMesh.scale.set(1.0, 1.0, 1.0);
-      showHat('tam');
-    }
-
-    // Sash texture or fallback colour
-    const tex = this.sashTextures[sash];
-    if (tex) {
-      this.sashMat.map = tex;
-      this.sashMat.color.setHex(0xffffff);
-    } else {
-      this.sashMat.map = null;
-      const fallback: Record<SashColor, number> = {
-        wspu_tricolour: 0x6a1b9a,
-        suffragist_r_w_g: 0xb71c1c,
-        scottish_tartan: 0x1b5e3c,
-        wfl_green_gold: 0x1b7a43,
-        gude_cause_gold: 0xe2b33c,
-      };
-      this.sashMat.color.setHex(fallback[sash] ?? 0x6a1b9a);
-    }
-    this.sashMat.needsUpdate = true;
+  /** Feeds the pivot angles to the character mesh. */
+  private renderAvatar(): void {
+    const a = this.avatar;
+    a.begin();
+    a.push(
+      0,
+      IDENTITY,
+      this.leftLegPivot.rotation.x,
+      this.rightLegPivot.rotation.x,
+      this.leftArmPivot.rotation.x,
+      this.rightArmPivot.rotation.x,
+      this.leftArmPivot.rotation.z + 0.05,
+      this.rightArmPivot.rotation.z - 0.05,
+    );
+    a.end();
   }
 
   teleport(pos: Vec2, heading?: number): void {
@@ -805,8 +273,35 @@ export class PlayerController {
     this.velZ = 0;
     this.jumpHeight = 0;
     this.jumpVel = 0;
+    this.flyHeight = 0;
     this.camInitialized = false;
     this.syncMeshTransform();
+  }
+
+  /**
+   * Secret god mode: WASD flies at speed straight through buildings, Space climbs and
+   * Shift descends. Turning it off drops the player out of any building they are in and
+   * lets them fall back to the street.
+   */
+  setGodMode(on: boolean, activeAlert: AlertStars = 0): void {
+    if (this.godMode === on) return;
+    this.godMode = on;
+    if (on) {
+      this.flyHeight = this.jumpHeight;
+      this.jumpHeight = 0;
+      this.jumpVel = 0;
+    } else {
+      const safe = findNearestSafePoint(this.position.x, this.position.z, PLAYER_RADIUS, activeAlert);
+      this.position.x = safe.x;
+      this.position.z = safe.z;
+      this.jumpHeight = this.flyHeight;
+      this.jumpVel = 0;
+      this.flyHeight = 0;
+    }
+  }
+
+  isGodMode(): boolean {
+    return this.godMode;
   }
 
   setVisible(visible: boolean): void {
@@ -852,6 +347,7 @@ export class PlayerController {
       this.velZ = 0;
       this.jumpHeight = 0;
       this.jumpVel = 0;
+      this.flyHeight = 0;
       camTargetHeading = followTarget.heading;
       moveSpeed = Math.abs(followTarget.speed);
       isMoving = moveSpeed > 0.4;
@@ -923,7 +419,10 @@ export class PlayerController {
         wishZ /= wishMag;
       }
 
-      const topSpeed = (input.sprint ? SPRINT_SPEED : WALK_SPEED) * this.speedMultiplier;
+      // In god mode Shift means "descend", so flying has one fast speed
+      const topSpeed = this.godMode
+        ? FLY_SPEED
+        : (input.sprint ? SPRINT_SPEED : WALK_SPEED) * this.speedMultiplier;
       const targetVx = wishX * topSpeed;
       const targetVz = wishZ * topSpeed;
       const blendRate = wishMag > 0.05 ? ACCEL_RATE : DECEL_RATE;
@@ -941,16 +440,22 @@ export class PlayerController {
       const nextX = prevX + this.velX * safeDt;
       const nextZ = prevZ + this.velZ * safeDt;
 
-      const resolved = resolveCircleAABB(
-        prevX,
-        prevZ,
-        nextX,
-        nextZ,
-        PLAYER_RADIUS,
-        activeAlert,
-      );
-      this.position.x = resolved.x;
-      this.position.z = resolved.z;
+      if (this.godMode) {
+        // Straight through walls, but still inside the city
+        this.position.x = clamp(nextX, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+        this.position.z = clamp(nextZ, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
+      } else {
+        const resolved = resolveCircleAABB(
+          prevX,
+          prevZ,
+          nextX,
+          nextZ,
+          PLAYER_RADIUS,
+          activeAlert,
+        );
+        this.position.x = resolved.x;
+        this.position.z = resolved.z;
+      }
 
       moveSpeed = Math.hypot(this.velX, this.velZ);
       isMoving = moveSpeed > 0.35;
@@ -962,8 +467,15 @@ export class PlayerController {
         camTargetHeading = this.heading;
       }
 
+      // God mode: Space climbs, Shift descends
+      if (this.godMode) {
+        const climb = (input.jumpHeld ? 1 : 0) - (input.sprint ? 1 : 0);
+        this.flyHeight = clamp(this.flyHeight + climb * FLY_CLIMB_SPEED * safeDt, 0, FLY_MAX_HEIGHT);
+      }
+      const airborne = this.flyHeight > 0.3;
+
       // Hop / Jump arc
-      if (input.jumpOrAction && this.jumpHeight <= 0.001) {
+      if (!this.godMode && input.jumpOrAction && this.jumpHeight <= 0.001) {
         this.jumpVel = JUMP_IMPULSE;
       }
       if (this.jumpHeight > 0 || this.jumpVel > 0) {
@@ -976,7 +488,21 @@ export class PlayerController {
       }
 
       // Limb swing & stride bob
-      if (isMoving) {
+      if (airborne) {
+        // Flying pose: legs trailing, arms reaching ahead when moving, held out when hovering
+        const k = 1 - Math.exp(-8 * safeDt);
+        const legs = isMoving ? 0.38 : 0.12;
+        const arms = isMoving ? -2.75 : -0.35;
+        this.leftLegPivot.rotation.x += (legs - this.leftLegPivot.rotation.x) * k;
+        this.rightLegPivot.rotation.x += (legs + 0.12 - this.rightLegPivot.rotation.x) * k;
+        this.leftArmPivot.rotation.x += (arms - this.leftArmPivot.rotation.x) * k;
+        if (this.waveTimer <= 0) {
+          this.rightArmPivot.rotation.x += (arms - this.rightArmPivot.rotation.x) * k;
+          this.rightArmPivot.rotation.z *= 1 - k;
+        }
+        this.walkPhase += safeDt * 2.2;
+        this.bodyGroup.position.y = this.flyHeight + Math.sin(this.walkPhase) * 0.08;
+      } else if (isMoving) {
         const prevStride = Math.floor(this.walkPhase / Math.PI);
         this.walkPhase += safeDt * (moveSpeed * 1.42);
         if (Math.floor(this.walkPhase / Math.PI) !== prevStride && this.jumpHeight <= 0.02) {
@@ -992,7 +518,7 @@ export class PlayerController {
           this.rightArmPivot.rotation.z = 0;
         }
         const bob = Math.abs(Math.cos(this.walkPhase)) * 0.06;
-        this.bodyGroup.position.y = this.jumpHeight + bob;
+        this.bodyGroup.position.y = this.jumpHeight + this.flyHeight + bob;
       } else {
         const decay = 1 - Math.exp(-12 * safeDt);
         this.leftLegPivot.rotation.x *= 1 - decay;
@@ -1002,7 +528,7 @@ export class PlayerController {
           this.rightArmPivot.rotation.x *= 1 - decay;
           this.rightArmPivot.rotation.z *= 1 - decay;
         }
-        this.bodyGroup.position.y = this.jumpHeight;
+        this.bodyGroup.position.y = this.jumpHeight + this.flyHeight;
       }
     }
 
@@ -1054,7 +580,7 @@ export class PlayerController {
         : CAM_FOOT_DIST + (input.sprint && isMoving ? 0.9 : 0)) * this.camZoomScale;
     this.currentCamDist += (desiredDist - this.currentCamDist) * Math.min(1, safeDt * 5.0);
 
-    const lookY = followTarget ? 2.05 : 1.58 + this.jumpHeight * 0.45;
+    const lookY = followTarget ? 2.05 : 1.58 + this.jumpHeight * 0.45 + this.flyHeight;
     // Grand-march zoom also lifts the camera a little so the whole procession is visible
     const pitch = this.camPitch + (this.camZoomScale - 1) * 0.6;
 
@@ -1063,7 +589,8 @@ export class PlayerController {
     const dirX = -Math.sin(this.camYaw);
     const dirZ = -Math.cos(this.camYaw);
     let freeFrac = 1;
-    for (let i = 1; i <= CAM_COLLISION_SAMPLES; i += 1) {
+    // In god mode the camera follows straight through walls, like the player
+    for (let i = 1; i <= (this.godMode ? 0 : CAM_COLLISION_SAMPLES); i += 1) {
       const f = i / CAM_COLLISION_SAMPLES;
       const sx = this.position.x + dirX * fullHoriz * f;
       const sz = this.position.z + dirZ * fullHoriz * f;
@@ -1128,7 +655,7 @@ export class PlayerController {
       this.waveTimer = Math.max(0, this.waveTimer - safeDt);
       if (this.waveTimer === 0) {
         this.megaphoneProp.visible = false;
-        this.placardProp.visible = false;
+        this.placardProp.visible = this.carryPlacard;
       }
     }
 
@@ -1279,5 +806,6 @@ export class PlayerController {
   private syncMeshTransform(): void {
     this.mesh.position.set(this.position.x, 0, this.position.z);
     this.mesh.rotation.y = this.heading;
+    this.renderAvatar();
   }
 }

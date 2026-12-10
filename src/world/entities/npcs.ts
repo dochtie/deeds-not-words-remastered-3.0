@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { createFaceTexture } from '../faceTexture';
+import { buildBlackMariaGeometry, createVehicleMaterial } from './vehicleModels';
 import { attachInstancedOutline } from '../outline';
-import { upgradeInstancedMeshWithModel } from '../modelLoader';
+import { CharacterCrowd, CharPattern } from './storybookCharacter';
+import { citizenLook, constableLook, MACLEOD_LOOK, marcherLook } from './characterLooks';
 import type { AlertStars, DistrictId, MinimapNpcBlip, Vec2 } from '../../types/game';
 import {
   type AABB2D,
@@ -24,7 +25,9 @@ export interface NpcUpdateResult {
 const CITIZEN_COUNT = 140;
 const BOBBY_COUNT = 11; // 10 Bobbies + 1 Inspector MacLeod
 const MAX_MARCHERS = 36; // 32+ visible 3D marchers (9 rows of 4)
-const MAX_HUMANOIDS = CITIZEN_COUNT + BOBBY_COUNT + MAX_MARCHERS; // 187 (all share 7 InstancedMeshes = 0 extra draw calls!)
+const MAX_HUMANOIDS = CITIZEN_COUNT + BOBBY_COUNT + MAX_MARCHERS; // 187, all drawn by one storybook crowd mesh
+/** People further than this from the camera are not drawn (they would be a few pixels tall). */
+const DRAW_DISTANCE = 170;
 const BANNER_BEARER_COUNT = 10;
 const BLACK_MARIA_COUNT = 2;
 
@@ -36,33 +39,6 @@ const FOLLOW_DURATION_SEC = 20;
 const BOBBY_CATCH_RADIUS = 1.85;
 const BLACK_MARIA_CATCH_RADIUS = 2.6;
 const WHISTLE_COOLDOWN_SEC = 2.4;
-
-const CITIZEN_COAT_COLORS = [
-  0x5a4638, // Edwardian brown wool
-  0x364958, // Slate blue
-  0x4f5d47, // Moss tweed
-  0x6b3e42, // Plum burgundy
-  0x7c6a52, // Camel coat
-  0x3e3b46, // Charcoal
-  0x8a755b, // Tan trench
-  0x2c4a4a, // Deep teal
-  0xe4dac4, // Cream Edwardian summer blouse/dress
-  0x24304a, // Deep navy pea coat
-  0x7d3b4e, // Claret cape
-  0x5c694c, // Highland olive tweed
-];
-
-const CITIZEN_HAT_COLORS = [
-  0x2a2420, // Bowler dark
-  0xdcc692, // Straw boater
-  0x4e3c30, // Tweed cap
-  0x5c2d48, // Plum bonnet
-  0x333942, // Felt hat
-  0xe9dec3, // Cream feathered sun hat
-  0x3f5e47, // Suffragist green bonnet
-];
-
-const SKIN_TONES = [0xebc3a6, 0xe0b18f, 0xf2d1b8, 0xd49e78, 0xc78f68];
 
 const BLACK_MARIA_LOOP: readonly Vec2[] = [
   { x: -200, z: 0 },
@@ -94,11 +70,6 @@ interface CitizenAgent {
   /** v2.2: seconds left trailing behind the player after being won over. */
   followTimer: number;
   followSlot: number;
-  coatColor: number;
-  hatColor: number;
-  skinColor: number;
-  hatScaleY: number;
-  hatScaleR: number;
 }
 
 interface BobbyAgent {
@@ -123,9 +94,6 @@ interface MarcherAgent {
   z: number;
   heading: number;
   walkPhase: number;
-  coatColor: number;
-  hatColor: number;
-  skinColor: number;
 }
 
 interface BlackMariaAgent {
@@ -224,27 +192,6 @@ function hasLineOfSight(
   return true;
 }
 
-function createTricolourSashTexture(): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  ctx.fillStyle = '#6A1B9A';
-  ctx.fillRect(0, 0, 64, 22);
-  ctx.fillStyle = '#FAF8F2';
-  ctx.fillRect(0, 22, 64, 20);
-  ctx.fillStyle = '#1B7A43';
-  ctx.fillRect(0, 42, 64, 22);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 function createMarchBannerTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
@@ -304,24 +251,28 @@ export class NpcManager {
   private elapsedTime = 0;
   private whistleCooldown = 0;
   private blackMariaVisible = false;
-  private blackMariaSculpted = false;
 
-  // Instanced visual layers: 9 draw calls at 0★-3★, 11 draw calls at 4★-5★ (< 12 total!)
+  // Draw calls: contact shadows 1, people 1 (+1 outline); banners and Black Marias only when shown
   private readonly shadowInst: THREE.InstancedMesh;
-  private readonly legsInst: THREE.InstancedMesh;
-  private readonly torsoInst: THREE.InstancedMesh;
-  private readonly armsInst: THREE.InstancedMesh;
-  private readonly headInst: THREE.InstancedMesh;
-  private readonly hatInst: THREE.InstancedMesh;
-  private readonly sashInst: THREE.InstancedMesh;
+  private readonly crowd: CharacterCrowd;
+  private viewCamera: THREE.Camera | null = null;
+  /** Per-slot stride amount (0 standing .. 1 walking), eased so legs settle when people stop. */
+  private readonly strideAmp = new Float32Array(MAX_HUMANOIDS);
+  private readonly lastX = new Float32Array(MAX_HUMANOIDS);
+  private readonly lastZ = new Float32Array(MAX_HUMANOIDS);
+  private shadowCount = 0;
+  private lastSyncTime = 0;
   private readonly bannerPoleInst: THREE.InstancedMesh;
   private readonly bannerClothInst: THREE.InstancedMesh;
   private readonly blackMariaBodyInst: THREE.InstancedMesh;
-  private readonly blackMariaTrimInst: THREE.InstancedMesh;
 
   // Reusable scratch objects (zero per-frame allocations)
   private readonly dummy = new THREE.Object3D();
-  private readonly scratchColor = new THREE.Color();
+  private readonly poseMatrix = new THREE.Matrix4();
+  private readonly poseQuat = new THREE.Quaternion();
+  private readonly posePos = new THREE.Vector3();
+  private readonly poseScale = new THREE.Vector3();
+  private static readonly UP = new THREE.Vector3(0, 1, 0);
   private readonly updateResult: NpcUpdateResult = {
     bobbyHasLOS: false,
     caughtPlayer: false,
@@ -366,54 +317,9 @@ export class NpcManager {
     this.shadowInst.frustumCulled = false;
     this.root.add(this.shadowInst);
 
-    const legGeo = new THREE.BoxGeometry(0.14, 0.62, 0.16);
-    const legMat = new THREE.MeshLambertMaterial({ color: 0x262220 });
-    this.legsInst = new THREE.InstancedMesh(legGeo, legMat, MAX_HUMANOIDS * 2);
-    this.legsInst.frustumCulled = false;
-    this.root.add(this.legsInst);
-
-    const torsoGeo = new THREE.BoxGeometry(0.44, 0.68, 0.28);
-    const whiteLambert = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    this.torsoInst = new THREE.InstancedMesh(torsoGeo, whiteLambert, MAX_HUMANOIDS);
-    this.torsoInst.frustumCulled = false;
-    this.root.add(this.torsoInst);
-
-    const armGeo = new THREE.BoxGeometry(0.12, 0.5, 0.13);
-    const armMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    this.armsInst = new THREE.InstancedMesh(armGeo, armMat, MAX_HUMANOIDS * 2);
-    this.armsInst.frustumCulled = false;
-    this.root.add(this.armsInst);
-
-    // Painted faces: white base × per-citizen skin instance colour; features stay dark
-    const headGeo = new THREE.SphereGeometry(0.175, 12, 8);
-    const npcFaceTex = createFaceTexture({
-      skin: '#ffffff',
-      hair: '#56443a',
-      ink: '#1c130f',
-      lip: '#9b3f38',
-      cheek: 'rgba(230, 120, 110, 0.35)',
-      size: 128,
-    });
-    const headMat = new THREE.MeshLambertMaterial({ color: 0xffffff, map: npcFaceTex });
-    this.headInst = new THREE.InstancedMesh(headGeo, headMat, MAX_HUMANOIDS);
-    this.headInst.frustumCulled = false;
-    this.root.add(this.headInst);
-
-    const hatGeo = new THREE.CylinderGeometry(0.16, 0.24, 0.22, 8);
-    const hatMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    this.hatInst = new THREE.InstancedMesh(hatGeo, hatMat, MAX_HUMANOIDS);
-    this.hatInst.frustumCulled = false;
-    this.root.add(this.hatInst);
-
-    const sashGeo = new THREE.BoxGeometry(0.48, 0.12, 0.31);
-    const sashTex = createTricolourSashTexture();
-    const sashMat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      map: sashTex,
-    });
-    this.sashInst = new THREE.InstancedMesh(sashGeo, sashMat, MAX_HUMANOIDS);
-    this.sashInst.frustumCulled = false;
-    this.root.add(this.sashInst);
+    // Every citizen, constable and marcher: one storybook crowd (see storybookCharacter.ts)
+    this.crowd = new CharacterCrowd(MAX_HUMANOIDS, { name: 'npc_people', outlineThickness: 0.022 });
+    this.root.add(this.crowd.mesh);
 
     const poleGeo = new THREE.CylinderGeometry(0.025, 0.025, 1.9, 6);
     const poleMat = new THREE.MeshLambertMaterial({ color: 0x6b4b32 });
@@ -434,41 +340,19 @@ export class NpcManager {
     this.root.add(this.bannerClothInst);
 
     // 4★-5★ Black Maria Vintage Police Vans (2 instances, hidden below 4★)
-    const bmBodyMat = new THREE.MeshLambertMaterial({ color: 0x162238 });
+    // Rounded storybook police van, one vertex-coloured mesh with wheels, roof lamp and bars
     this.blackMariaBodyInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(2.05, 1.78, 4.35),
-      bmBodyMat,
+      buildBlackMariaGeometry(),
+      createVehicleMaterial(),
       BLACK_MARIA_COUNT,
     );
+    this.blackMariaBodyInst.name = 'black_maria';
     this.blackMariaBodyInst.frustumCulled = false;
     this.blackMariaBodyInst.visible = false;
     this.root.add(this.blackMariaBodyInst);
 
-    const bmTrimMat = new THREE.MeshLambertMaterial({ color: 0xd9a83c });
-    this.blackMariaTrimInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(2.1, 0.32, 4.42),
-      bmTrimMat,
-      BLACK_MARIA_COUNT,
-    );
-    this.blackMariaTrimInst.frustumCulled = false;
-    this.blackMariaTrimInst.visible = false;
-    this.root.add(this.blackMariaTrimInst);
-
     // v2.2 ink outlines (inverted hull, shares instance matrices — +1 draw call per layer)
-    attachInstancedOutline(this.legsInst, 0.022);
-    attachInstancedOutline(this.torsoInst, 0.024);
-    attachInstancedOutline(this.armsInst, 0.02);
-    attachInstancedOutline(this.headInst, 0.022);
-    attachInstancedOutline(this.hatInst, 0.022);
     attachInstancedOutline(this.blackMariaBodyInst, 0.05);
-
-    // Remastered 3.0: Stream sculpted 1909 Edinburgh Black Maria patrol van GLB
-    upgradeInstancedMeshWithModel(this.blackMariaBodyInst, 'black_maria', {
-      onApplied: () => {
-        this.blackMariaSculpted = true;
-        this.blackMariaTrimInst.visible = false;
-      },
-    });
 
     // --- 1. Populate 140 Edwardian Citizens across 12 lively street pockets (0 extra draw calls!) ---
     const citizenZones: readonly {
@@ -508,10 +392,6 @@ export class NpcManager {
         const rawZ = clamp(zone.cz + Math.sin(angle) * dist, -WORLD_PLAYABLE_LIMIT + 4, WORLD_PLAYABLE_LIMIT - 4);
         const safe = findNearestSafePoint(rawX, rawZ, 0.8, 0);
 
-        const coatColor = CITIZEN_COAT_COLORS[Math.floor(rand() * CITIZEN_COAT_COLORS.length)];
-        const hatColor = CITIZEN_HAT_COLORS[Math.floor(rand() * CITIZEN_HAT_COLORS.length)];
-        const skinColor = SKIN_TONES[Math.floor(rand() * SKIN_TONES.length)];
-
         const citizen: CitizenAgent = {
           slotIndex: slot,
           district: zone.district,
@@ -530,14 +410,9 @@ export class NpcManager {
           startleTimer: 0,
           followTimer: 0,
           followSlot: 0,
-          coatColor,
-          hatColor,
-          skinColor,
-          hatScaleY: 0.75 + rand() * 0.45,
-          hatScaleR: 0.95 + rand() * 0.35,
         };
         this.citizens.push(citizen);
-        this.applyHumanoidColors(slot, coatColor, skinColor, hatColor, 0xffffff);
+        this.crowd.setLook(slot, citizenLook(rand));
         slot += 1;
       }
     }
@@ -671,19 +546,13 @@ export class NpcManager {
       };
       this.bobbies.push(bobby);
 
-      const coatHex = def.kind === 'macleod' ? 0x0f1d3a : 0x182848;
-      const helmetHex = def.kind === 'macleod' ? 0xc59b32 : 0x14223c;
-      this.applyHumanoidColors(slot, coatHex, SKIN_TONES[i % SKIN_TONES.length], helmetHex, 0xffffff);
+      this.crowd.setLook(slot, def.kind === 'macleod' ? MACLEOD_LOOK : constableLook(rand));
       slot += 1;
     }
 
     // --- 3. Pre-allocate 36 Grand Marchers (hidden until startGrandMarch) ---
     let nextBanner = 0;
     for (let i = 0; i < MAX_MARCHERS; i += 1) {
-      const coatColor = CITIZEN_COAT_COLORS[(i * 3) % CITIZEN_COAT_COLORS.length];
-      const hatColor = CITIZEN_HAT_COLORS[(i * 2) % CITIZEN_HAT_COLORS.length];
-      const skinColor = SKIN_TONES[i % SKIN_TONES.length];
-
       // Give 10 marchers waving "VOTES FOR WOMEN" banners (front rows + alternating flanks)
       let bannerIndex = -1;
       if (nextBanner < BANNER_BEARER_COUNT && (i < 4 || i % 4 === 0 || i % 4 === 3)) {
@@ -698,13 +567,9 @@ export class NpcManager {
         z: layout.playerStart.z,
         heading: 0,
         walkPhase: (i % 4) * 0.4,
-        coatColor,
-        hatColor,
-        skinColor,
       });
 
-      this.applyHumanoidColors(slot, coatColor, skinColor, hatColor, 0xffffff);
-      this.hideHumanoidSlot(slot);
+      this.crowd.setLook(slot, marcherLook(rand));
       slot += 1;
     }
 
@@ -765,13 +630,8 @@ export class NpcManager {
       }
       const idx = this.citizens.indexOf(c);
       if (idx >= 0 && this.recentRallies.length < 16) this.recentRallies.push(idx);
-      // Ensure bright Purple-White-Green suffrage sash is crisp
-      this.scratchColor.setHex(0xffffff);
-      this.sashInst.setColorAt(c.slotIndex, this.scratchColor);
-    }
-
-    if (this.sashInst.instanceColor) {
-      this.sashInst.instanceColor.needsUpdate = true;
+      // Won over: a purple, white and green sash
+      this.crowd.setSash(c.slotIndex, CharPattern.wspu);
     }
 
     // During Mission 6 Grand March, rallying onlookers grows the visible procession up to cap
@@ -855,8 +715,6 @@ export class NpcManager {
         m.x = safe.x;
         m.z = safe.z;
         m.heading = crumb.heading;
-      } else {
-        this.hideHumanoidSlot(m.slotIndex);
       }
     }
     this.syncAllInstances();
@@ -869,9 +727,6 @@ export class NpcManager {
     this.bannerPoleInst.visible = false;
     this.bannerClothInst.visible = false;
 
-    for (let i = 0; i < this.marchers.length; i += 1) {
-      this.hideHumanoidSlot(this.marchers[i].slotIndex);
-    }
     for (let b = 0; b < BANNER_BEARER_COUNT; b += 1) {
       this.bannerPoleInst.setMatrixAt(b, ZERO_MATRIX);
       this.bannerClothInst.setMatrixAt(b, ZERO_MATRIX);
@@ -903,6 +758,7 @@ export class NpcManager {
       this.citizens[i].cheerTimer = 0;
       this.citizens[i].startleTimer = 0;
       this.citizens[i].followTimer = 0;
+      this.crowd.setSash(this.citizens[i].slotIndex, CharPattern.none);
     }
     this.followerCount = 0;
     this.recentRallies.length = 0;
@@ -1467,43 +1323,22 @@ export class NpcManager {
   private setBlackMariaVisibility(visible: boolean): void {
     this.blackMariaVisible = visible;
     this.blackMariaBodyInst.visible = visible;
-    this.blackMariaTrimInst.visible = visible && !this.blackMariaSculpted;
   }
 
-  private applyHumanoidColors(
-    slot: number,
-    coatHex: number,
-    skinHex: number,
-    hatHex: number,
-    sashHex: number,
-  ): void {
-    this.scratchColor.setHex(coatHex);
-    this.torsoInst.setColorAt(slot, this.scratchColor);
-    this.armsInst.setColorAt(slot * 2, this.scratchColor);
-    this.armsInst.setColorAt(slot * 2 + 1, this.scratchColor);
-
-    this.scratchColor.setHex(skinHex);
-    this.headInst.setColorAt(slot, this.scratchColor);
-
-    this.scratchColor.setHex(hatHex);
-    this.hatInst.setColorAt(slot, this.scratchColor);
-
-    this.scratchColor.setHex(sashHex);
-    this.sashInst.setColorAt(slot, this.scratchColor);
+  /** Lets the crowd skip people outside this camera's view (set each frame by the game). */
+  setViewCamera(camera: THREE.Camera | null): void {
+    this.viewCamera = camera;
   }
 
-  private hideHumanoidSlot(slot: number): void {
-    this.shadowInst.setMatrixAt(slot, ZERO_MATRIX);
-    this.legsInst.setMatrixAt(slot * 2, ZERO_MATRIX);
-    this.legsInst.setMatrixAt(slot * 2 + 1, ZERO_MATRIX);
-    this.torsoInst.setMatrixAt(slot, ZERO_MATRIX);
-    this.armsInst.setMatrixAt(slot * 2, ZERO_MATRIX);
-    this.armsInst.setMatrixAt(slot * 2 + 1, ZERO_MATRIX);
-    this.headInst.setMatrixAt(slot, ZERO_MATRIX);
-    this.hatInst.setMatrixAt(slot, ZERO_MATRIX);
-    this.sashInst.setMatrixAt(slot, ZERO_MATRIX);
+  /** People drawn in the last frame (after view and distance culling). */
+  get drawnPeople(): number {
+    return this.crowd.drawn;
   }
 
+  /**
+   * Places one person: contact shadow, body transform and limb angles. `walkPhase`
+   * drives the stride; the stride eases to nothing while the person stands still.
+   */
   private writeHumanoidPose(
     slot: number,
     x: number,
@@ -1511,104 +1346,54 @@ export class NpcManager {
     heading: number,
     walkPhase: number,
     bobY: number,
-    showSash: boolean,
     isCheering: boolean,
-    hatScaleY: number,
-    hatScaleR: number,
     heightScale: number,
     holdingBanner: boolean,
+    dt: number,
   ): void {
+    // How far did they move since last frame? Ease the stride towards walking or standing.
+    const mdx = x - this.lastX[slot];
+    const mdz = z - this.lastZ[slot];
+    this.lastX[slot] = x;
+    this.lastZ[slot] = z;
+    const moving = mdx * mdx + mdz * mdz > 1e-6 ? 1 : 0;
+    const k = Math.min(1, dt * 6);
+    this.strideAmp[slot] += (moving - this.strideAmp[slot]) * k;
+    const amp = this.strideAmp[slot];
+    const swing = Math.sin(walkPhase) * 0.5 * amp;
+
+    this.posePos.set(x, bobY, z);
+    this.poseQuat.setFromAxisAngle(NpcManager.UP, heading);
+    this.poseScale.set(heightScale, heightScale, heightScale);
+    this.poseMatrix.compose(this.posePos, this.poseQuat, this.poseScale);
+
+    const wave = Math.sin(this.elapsedTime * 11 + slot) * 0.22;
+    const leftArm = isCheering ? -2.6 + wave : -swing * 0.85;
+    const rightArm = holdingBanner ? -1.45 : isCheering ? -2.6 - wave : swing * 0.85;
+    const leftRoll = isCheering ? 0.25 : 0.05;
+    const rightRoll = isCheering ? -0.25 : holdingBanner ? 0 : -0.05;
+    // A cheering person bounces on the spot with a little hop of the knees
+    const legL = isCheering ? -0.15 : swing;
+    const legR = isCheering ? 0.15 : -swing;
+    if (!this.crowd.push(slot, this.poseMatrix, legL, legR, leftArm, rightArm, leftRoll, rightRoll)) return;
+
+    // Contact shadow for everyone drawn (packed to the front of its buffer)
     const dummy = this.dummy;
-    const sinH = Math.sin(heading);
-    const cosH = Math.cos(heading);
-    const swing = Math.sin(walkPhase) * 0.48;
-
-    dummy.rotation.order = 'YXZ';
-
-    // Contact shadow
     dummy.position.set(x, 0.03, z);
     dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(1, 1, 1);
+    dummy.scale.set(heightScale, 1, heightScale);
     dummy.updateMatrix();
-    this.shadowInst.setMatrixAt(slot, dummy.matrix);
-
-    // Legs (2 instances)
-    const legOffset = 0.11;
-    dummy.position.set(x + cosH * legOffset, 0.31 * heightScale + bobY * 0.3, z - sinH * legOffset);
-    dummy.rotation.set(swing, heading, 0);
-    dummy.scale.set(1, heightScale, 1);
-    dummy.updateMatrix();
-    this.legsInst.setMatrixAt(slot * 2, dummy.matrix);
-
-    dummy.position.set(x - cosH * legOffset, 0.31 * heightScale + bobY * 0.3, z + sinH * legOffset);
-    dummy.rotation.set(-swing, heading, 0);
-    dummy.scale.set(1, heightScale, 1);
-    dummy.updateMatrix();
-    this.legsInst.setMatrixAt(slot * 2 + 1, dummy.matrix);
-
-    // Torso
-    dummy.position.set(x, 0.96 * heightScale + bobY, z);
-    dummy.rotation.set(0, heading, 0);
-    dummy.scale.set(1, heightScale, 1);
-    dummy.updateMatrix();
-    this.torsoInst.setMatrixAt(slot, dummy.matrix);
-
-    // Arms (2 instances)
-    const armOffset = 0.28;
-    const leftArmPitch = isCheering ? -2.6 + Math.sin(this.elapsedTime * 11 + slot) * 0.22 : -swing * 0.85;
-    const rightArmPitch = holdingBanner
-      ? -1.45
-      : isCheering
-        ? -2.6 - Math.sin(this.elapsedTime * 11 + slot) * 0.22
-        : swing * 0.85;
-
-    dummy.position.set(
-      x + cosH * armOffset,
-      1.02 * heightScale + bobY + (isCheering ? 0.22 : 0),
-      z - sinH * armOffset,
-    );
-    dummy.rotation.set(leftArmPitch, heading, 0);
-    dummy.scale.set(1, heightScale, 1);
-    dummy.updateMatrix();
-    this.armsInst.setMatrixAt(slot * 2, dummy.matrix);
-
-    dummy.position.set(
-      x - cosH * armOffset,
-      1.02 * heightScale + bobY + (isCheering || holdingBanner ? 0.2 : 0),
-      z + sinH * armOffset,
-    );
-    dummy.rotation.set(rightArmPitch, heading, 0);
-    dummy.scale.set(1, heightScale, 1);
-    dummy.updateMatrix();
-    this.armsInst.setMatrixAt(slot * 2 + 1, dummy.matrix);
-
-    // Head
-    dummy.position.set(x, 1.44 * heightScale + bobY, z);
-    dummy.rotation.set(0, heading, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    this.headInst.setMatrixAt(slot, dummy.matrix);
-
-    // Hat / Edwardian Bobby Helmet
-    dummy.position.set(x, (1.58 + 0.08 * hatScaleY) * heightScale + bobY, z);
-    dummy.rotation.set(0, heading, 0);
-    dummy.scale.set(hatScaleR, hatScaleY, hatScaleR);
-    dummy.updateMatrix();
-    this.hatInst.setMatrixAt(slot, dummy.matrix);
-
-    // Bright Purple-White-Green Suffrage Sash (or MacLeod brass badge)
-    if (showSash) {
-      dummy.position.set(x, 0.99 * heightScale + bobY, z);
-      dummy.rotation.set(0, heading, -0.58);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      this.sashInst.setMatrixAt(slot, dummy.matrix);
-    } else {
-      this.sashInst.setMatrixAt(slot, ZERO_MATRIX);
-    }
+    this.shadowInst.setMatrixAt(this.shadowCount, dummy.matrix);
+    this.shadowCount += 1;
   }
 
   private syncAllInstances(): void {
+    const dt = Math.max(0, Math.min(0.1, this.elapsedTime - this.lastSyncTime));
+    this.lastSyncTime = this.elapsedTime;
+    this.crowd.setView(this.viewCamera, DRAW_DISTANCE);
+    this.crowd.begin();
+    this.shadowCount = 0;
+
     // 1. Citizens
     for (let i = 0; i < this.citizens.length; i += 1) {
       const c = this.citizens[i];
@@ -1627,12 +1412,10 @@ export class NpcManager {
         c.heading,
         c.walkPhase,
         bob,
-        c.rallied,
         cheering || startled,
-        c.hatScaleY,
-        c.hatScaleR,
         1.0,
         false,
+        dt,
       );
     }
 
@@ -1650,11 +1433,9 @@ export class NpcManager {
         b.walkPhase,
         bob,
         false,
+        isMacLeod ? 1.08 : 1.03,
         false,
-        isMacLeod ? 1.92 : 1.62,
-        isMacLeod ? 1.12 : 0.92,
-        isMacLeod ? 1.12 : 1.03,
-        false,
+        dt,
       );
     }
 
@@ -1664,7 +1445,6 @@ export class NpcManager {
       for (let i = 0; i < MAX_MARCHERS; i += 1) {
         const m = this.marchers[i];
         if (i >= this.activeMarcherCount) {
-          this.hideHumanoidSlot(m.slotIndex);
           if (m.bannerIndex >= 0) {
             this.bannerPoleInst.setMatrixAt(m.bannerIndex, ZERO_MATRIX);
             this.bannerClothInst.setMatrixAt(m.bannerIndex, ZERO_MATRIX);
@@ -1681,12 +1461,10 @@ export class NpcManager {
           m.heading,
           m.walkPhase,
           bob,
-          true, // Every Grand Marcher proudly wears Purple-White-Green sash!
           !hasBanner && Math.sin(this.elapsedTime * 3.5 + i) > 0.72,
-          0.95,
-          1.12,
           1.0,
           hasBanner,
+          dt,
         );
 
         if (hasBanner) {
@@ -1719,15 +1497,11 @@ export class NpcManager {
       dummy.rotation.order = 'YXZ';
       for (let i = 0; i < this.blackMarias.length; i += 1) {
         const bm = this.blackMarias[i];
-        dummy.position.set(bm.x, this.blackMariaSculpted ? 0 : 1.15, bm.z);
+        dummy.position.set(bm.x, 0, bm.z);
         dummy.rotation.set(0, bm.heading, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         this.blackMariaBodyInst.setMatrixAt(bm.index, dummy.matrix);
-
-        dummy.position.set(bm.x, 2.12, bm.z);
-        dummy.updateMatrix();
-        this.blackMariaTrimInst.setMatrixAt(bm.index, dummy.matrix);
       }
     }
 
@@ -1735,22 +1509,11 @@ export class NpcManager {
   }
 
   private flushInstanceBuffers(): void {
+    this.crowd.end();
+    this.shadowInst.count = this.shadowCount;
     this.shadowInst.instanceMatrix.needsUpdate = true;
-    this.legsInst.instanceMatrix.needsUpdate = true;
-    this.torsoInst.instanceMatrix.needsUpdate = true;
-    this.armsInst.instanceMatrix.needsUpdate = true;
-    this.headInst.instanceMatrix.needsUpdate = true;
-    this.hatInst.instanceMatrix.needsUpdate = true;
-    this.sashInst.instanceMatrix.needsUpdate = true;
     this.bannerPoleInst.instanceMatrix.needsUpdate = true;
     this.bannerClothInst.instanceMatrix.needsUpdate = true;
     this.blackMariaBodyInst.instanceMatrix.needsUpdate = true;
-    this.blackMariaTrimInst.instanceMatrix.needsUpdate = true;
-
-    if (this.torsoInst.instanceColor) this.torsoInst.instanceColor.needsUpdate = true;
-    if (this.armsInst.instanceColor) this.armsInst.instanceColor.needsUpdate = true;
-    if (this.headInst.instanceColor) this.headInst.instanceColor.needsUpdate = true;
-    if (this.hatInst.instanceColor) this.hatInst.instanceColor.needsUpdate = true;
-    if (this.sashInst.instanceColor) this.sashInst.instanceColor.needsUpdate = true;
   }
 }

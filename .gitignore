@@ -9,5 +9,6 @@ test-results/
 e2e/screenshots/
 .agents/
 display-preview/
+__pycache__/
 .wrangler/
 .dev.vars

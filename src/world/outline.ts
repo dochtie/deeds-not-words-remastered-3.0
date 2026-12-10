@@ -106,20 +106,6 @@ export function attachInstancedOutline(
   return outline;
 }
 
-/** Updates any registered instanced outline hull when its source InstancedMesh swaps geometry. */
-export function updateInstancedOutlineGeometry(
-  source: THREE.InstancedMesh,
-  newGeometry: THREE.BufferGeometry,
-): void {
-  ensureOutlineNormals(newGeometry);
-  for (let i = 0; i < registeredOutlines.length; i += 1) {
-    const o = registeredOutlines[i];
-    if ((o as THREE.InstancedMesh).isInstancedMesh && o.userData.outlineSource === source) {
-      (o as THREE.InstancedMesh).geometry = newGeometry;
-    }
-  }
-}
-
 /** Adds outline hull children to every mesh in a group (player avatar, delivery vans). */
 export function attachGroupOutlines(
   group: THREE.Object3D,
@@ -144,6 +130,17 @@ export function attachGroupOutlines(
     mesh.add(hull);
     registeredOutlines.push(hull);
   }
+}
+
+/**
+ * Registers an outline made elsewhere (e.g. the storybook characters' rigged hull) so it
+ * follows the outline setting. With a source InstancedMesh it also mirrors its count and
+ * visibility.
+ */
+export function registerOutline(outline: THREE.Object3D, source?: THREE.Object3D): void {
+  if (source) outline.userData.outlineSource = source;
+  outline.visible = outlinesVisible && (source ? source.visible : true);
+  registeredOutlines.push(outline);
 }
 
 /** Turns every registered outline on or off (Smooth graphics mode switches them off). */
