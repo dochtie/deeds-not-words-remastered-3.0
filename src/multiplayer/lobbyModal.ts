@@ -5,6 +5,7 @@ import {
   sanitizePlayerName,
 } from './protocol';
 import {
+  getDefaultServerUrl,
   getSavedServerUrl,
   saveServerUrl,
   type MpConnectOptions,
@@ -193,7 +194,7 @@ export class MultiplayerLobbyModal {
     const serverInput = document.createElement('input');
     serverInput.type = 'text';
     serverInput.className = 'dnw-name-input dnw-mp-server-input';
-    serverInput.placeholder = 'wss://dnw-multiplayer.<your-account>.workers.dev';
+    serverInput.placeholder = getDefaultServerUrl() || 'wss://your-relay.example/ws';
     serverInput.value = savedUrl;
     serverInput.dataset.testid = 'mp-server-url';
     serverInput.addEventListener('change', () => saveServerUrl(serverInput.value));
@@ -201,7 +202,9 @@ export class MultiplayerLobbyModal {
     const serverHint = el(
       'p',
       'dnw-mp-server-hint',
-      'For 30 Chromebooks: deploy the included Cloudflare Worker in /worker (takes 2 mins) and paste its wss:// address here. Or use Local Practice mode to try Host Whiteboard + Bots right now!',
+      getDefaultServerUrl()
+        ? 'Live Class Server is built in: pupils just enter the Room Code. Only change this address if you run your own relay.'
+        : 'No live server on this copy of the game. Open it from beta.mrwilliams.co.uk, or use Local Practice mode to try Host Whiteboard + Bots right now!',
     );
     serverRow.append(serverInput, serverHint);
 
