@@ -20,6 +20,7 @@ import {
 } from './buildingKit';
 import type { ProceduralTextureSet } from './textures';
 import { PaintedTextures, paintedTileSize } from './paintedTextures';
+import { loadSculptedLandmarks } from './landmarkModels';
 import {
   FACADE_CYCLE,
   FACADE_NONE,
@@ -1140,27 +1141,13 @@ export function buildEdwardianCity(
     }
   }
 
-  // 6b. Princes Gothic Monument (Edinburgh Scott-Monument inspired stepped Gothic Spire!)
+  // 6b. Princes Gothic Monument: a stepped stone plinth here; the sculpted spire itself
+  // (public/assets/models/scott_monument.glb) stands on it, loaded with the other models below.
   const mon = findLandmark('princes_monument');
   if (mon) {
     const cx = (mon.minX + mon.maxX) / 2;
     const cz = (mon.minZ + mon.maxZ) / 2;
-    // Stepped stone plinth + 4 Gothic corner buttress piers + vaulted tiers + dark spire
     stoneTrimGeos.push(transformedBox(18, 2.4, 18, cx, 1.2, cz));
-    for (const [ox, oz] of [
-      [-6.2, -6.2],
-      [6.2, -6.2],
-      [-6.2, 6.2],
-      [6.2, 6.2],
-    ]) {
-      stoneTrimGeos.push(transformedBox(3.4, 14, 3.4, cx + ox, 9.4, cz + oz));
-      darkSlateGeos.push(transformedCone(2.4, 5.5, 4, cx + ox, 19.1, cz + oz, Math.PI / 4));
-    }
-    // Central vaulted Gothic shrine & stepped spire tiers
-    darkSlateGeos.push(transformedBox(11.5, 8.5, 11.5, cx, 16.5, cz));
-    stoneTrimGeos.push(transformedBox(8.2, 8.0, 8.2, cx, 24.2, cz));
-    darkSlateGeos.push(transformedCone(6.4, 13.5, 4, cx, 34.8, cz, Math.PI / 4));
-    goldAccentGeos.push(transformedCylinder(0.2, 0.45, 3.4, 6, cx, 42.6, cz));
   }
 
   // 6c. Market Clocktower + Soapbox Podium
@@ -1454,6 +1441,25 @@ export function buildEdwardianCity(
   );
   root.add(furniture.mesh);
 
+  // Sculpted landmark models (one draw call each), loaded in the background
+  const monumentSite = findLandmark('princes_monument');
+  const sculpted = loadSculptedLandmarks([
+    ...(monumentSite
+      ? [{
+          file: 'scott_monument',
+          x: (monumentSite.minX + monumentSite.maxX) / 2,
+          y: 2.4, // on the stone plinth
+          z: (monumentSite.minZ + monumentSite.maxZ) / 2,
+          scale: 1.2,
+          rotY: 0,
+          brightness: 1.45, // soot-dark sandstone, lifted so it reads at golden hour
+        }]
+      : []),
+    // Princes Gardens bandstand, steps facing the monument
+    { file: 'bandstand_gazebo', x: -147, y: 0, z: -116, scale: 1.3, rotY: Math.PI },
+  ], painted.base.replace(/textures\/$/, 'models/'));
+  root.add(sculpted.group);
+
   // Twilight glow around every gas lantern (hidden in golden hour: no transparent overdraw)
   let lampHaloMat: THREE.MeshBasicMaterial | null = null;
   let lampHalosMesh: THREE.InstancedMesh | null = null;
@@ -1503,20 +1509,6 @@ export function buildEdwardianCity(
       g.translate(x, y, z);
       propParts.push({ geo: g, color });
     };
-    const pushPropCyl = (
-      rt: number,
-      rb: number,
-      h: number,
-      seg: number,
-      x: number,
-      y: number,
-      z: number,
-      color: number,
-    ) => {
-      const g = new THREE.CylinderGeometry(rt, rb, h, seg);
-      g.translate(x, y, z);
-      propParts.push({ geo: g, color });
-    };
 
     const WOOD = 0x7a4e2d;
     const CRATE = 0xa67647;
@@ -1524,7 +1516,6 @@ export function buildEdwardianCity(
     const CRIMSON = 0x9c2831;
     const GREEN = 0x1b7a43;
     const PURPLE = 0x6a1b9a;
-    const IRON = 0x262930;
     const STONE = 0xc9b592;
     const FLOWER_A = 0xd94b64;
     const FLOWER_B = 0xe8b931;
@@ -1560,17 +1551,7 @@ export function buildEdwardianCity(
       local(1.2, 1.18, 0, 0.85, 0.32, 0.7, FLOWER_B);
     }
 
-    // 2. Princes Gardens Octagonal Edwardian Bandstand Gazebo (near x=-147, z=-116)
-    const bx = -147;
-    const bz = -116;
-    pushPropCyl(4.4, 4.7, 0.75, 8, bx, 0.38, bz, STONE);
-    pushPropCyl(4.1, 4.1, 0.14, 8, bx, 0.82, bz, WOOD);
-    for (let i = 0; i < 8; i += 1) {
-      const a = (i / 8) * Math.PI * 2;
-      pushPropCyl(0.1, 0.12, 3.1, 6, bx + Math.cos(a) * 3.7, 2.35, bz + Math.sin(a) * 3.7, IRON);
-    }
-    pushPropCyl(0.4, 4.9, 1.65, 8, bx, 4.65, bz, GREEN);
-    pushPropCyl(0.18, 0.25, 0.8, 6, bx, 5.75, bz, FLOWER_B);
+    // 2. The Princes Gardens bandstand is a sculpted model (bandstand_gazebo.glb), loaded below
 
     // 6. A striped awning over each shop (on the fronts that face north, as before)
     const awningAccents = [CRIMSON, GREEN, PURPLE, 0x264b73, 0xc47a1e, 0x2f7a72];
@@ -1999,6 +1980,7 @@ export function buildEdwardianCity(
     },
     dispose() {
       furniture.dispose();
+      sculpted.dispose();
       for (const g of geometries) g.dispose();
       for (const m of materials) m.dispose();
       for (const t of ownedTextures) t.dispose();

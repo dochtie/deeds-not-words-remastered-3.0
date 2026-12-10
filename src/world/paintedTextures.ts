@@ -49,7 +49,8 @@ export class PaintedTextures {
 
   /** base: where the .webp files are served, relative to the page */
   constructor(
-    private readonly base = './assets/textures/',
+    /** Folder the painted textures load from; the sculpted models sit beside it in ../models/. */
+    readonly base = './assets/textures/',
     private readonly anisotropy = 4,
   ) {}
 
