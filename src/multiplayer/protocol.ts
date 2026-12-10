@@ -1,0 +1,428 @@
+import type {
+  DistrictId,
+  OutfitStyle,
+  SashColor,
+  Vec2,
+  VehicleKind,
+} from '../types/game';
+
+export type MpGameMode =
+  | 'free_roam'
+  | 'infection_tag'
+  | 'grand_march'
+  | 'district_blitz';
+
+export type MpPlayerRole = 'host' | 'campaigner' | 'bobby';
+
+export type MpVehiclePolicy = 'all' | 'bicycles_only' | 'foot_only';
+
+export type MpRoundPhase = 'lobby' | 'countdown' | 'active' | 'finished';
+
+export interface MpRoomSettings {
+  roundDurationSec: number; // 60..240
+  startingBobbies: number; // 1..4 (0 = auto ~20%)
+  vehiclePolicy: MpVehiclePolicy;
+  extraPolice: boolean;
+}
+
+export const DEFAULT_ROOM_SETTINGS: MpRoomSettings = {
+  roundDurationSec: 120,
+  startingBobbies: 1,
+  vehiclePolicy: 'bicycles_only',
+  extraPolice: false,
+};
+
+export interface MpPlayerState {
+  id: string;
+  name: string;
+  role: MpPlayerRole;
+  outfitStyle: OutfitStyle;
+  sashColor: SashColor;
+  x: number;
+  z: number;
+  heading: number;
+  speed: number;
+  vehicleKind: VehicleKind | null;
+  district: DistrictId;
+  isBot: boolean;
+  score: number;
+  tags: number;
+  survivedSec: number;
+  lastChantAt: number;
+  chantText: string;
+  connected: boolean;
+}
+
+export interface MpGrandMarchCheckpoint {
+  readonly id: string;
+  readonly title: string;
+  readonly instruction: string;
+  readonly district: DistrictId;
+  readonly pos: Vec2;
+  readonly radius: number;
+}
+
+export const GRAND_MARCH_CHECKPOINTS: readonly MpGrandMarchCheckpoint[] = [
+  {
+    id: 'gm_1_arch',
+    title: 'Assembly Arch (Royal Mile)',
+    instruction: 'Gather beneath the Assembly Arch & chant [Space] to raise the Gude Cause Silk Banner!',
+    district: 'royal_mile',
+    pos: { x: -100, z: 200 },
+    radius: 26,
+  },
+  {
+    id: 'gm_2_wspu',
+    title: 'WSPU HQ & Tea Rooms',
+    instruction: 'March north to WSPU HQ & chant together to unfurl the Purple-White-Green tricolours!',
+    district: 'wspu_hq',
+    pos: { x: -146, z: -12 },
+    radius: 26,
+  },
+  {
+    id: 'gm_3_princes',
+    title: 'Princes Parade & Gardens',
+    instruction: 'Parade along Princes Parade past the Monument — press [Space] to rally onlookers!',
+    district: 'princes_parade',
+    pos: { x: -147, z: -164 },
+    radius: 28,
+  },
+  {
+    id: 'gm_4_market',
+    title: 'Market Square Clocktower',
+    instruction: 'Sweep east into Market Square! Keep chanting [Space] as crowds cheer your banners!',
+    district: 'market_square',
+    pos: { x: 124, z: -32 },
+    radius: 28,
+  },
+  {
+    id: 'gm_5_parliament',
+    title: 'Parliament Square Steps',
+    instruction: 'Final stretch! Assemble together at Parliament Steps & chant [Space] to deliver the Class Petition!',
+    district: 'parliament_square',
+    pos: { x: 196, z: 182 },
+    radius: 30,
+  },
+];
+
+export interface MpGrandMarchState {
+  checkpointIndex: number;
+  totalCheckpoints: number;
+  checkpointTitle: string;
+  checkpointInstruction: string;
+  checkpointDistrict: DistrictId;
+  checkpointPos: Vec2;
+  checkpointRadius: number;
+  chantsCollected: number;
+  chantsRequired: number;
+  playersInZone: number;
+  playersRequired: number;
+  classSupport: number;
+  classPress: number;
+  completed: boolean;
+}
+
+export interface MpBlitzNode {
+  id: string;
+  title: string;
+  district: DistrictId;
+  x: number;
+  z: number;
+  radius: number;
+  action: 'interact' | 'chant';
+  points: number;
+}
+
+export interface MpBlitzLocation {
+  readonly id: string;
+  readonly title: string;
+  readonly district: DistrictId;
+  readonly x: number;
+  readonly z: number;
+  readonly action: 'interact' | 'chant';
+  readonly points: number;
+}
+
+export const BLITZ_LOCATIONS: readonly MpBlitzLocation[] = [
+  {
+    id: 'blitz_williams_table',
+    title: "Wallyford Petition Table",
+    district: 'princes_parade',
+    x: -186,
+    z: -185,
+    action: 'interact',
+    points: 60,
+  },
+  {
+    id: 'blitz_monument_banner',
+    title: 'Princes Monument Banner Drop',
+    district: 'princes_parade',
+    x: -147,
+    z: -164,
+    action: 'interact',
+    points: 70,
+  },
+  {
+    id: 'blitz_bandstand_song',
+    title: 'Bandstand Sing-Along',
+    district: 'princes_parade',
+    x: -147,
+    z: -120,
+    action: 'chant',
+    points: 55,
+  },
+  {
+    id: 'blitz_fleet_extra',
+    title: 'Fleet Press Extra Edition',
+    district: 'fleet_press',
+    x: 147,
+    z: -184,
+    action: 'interact',
+    points: 65,
+  },
+  {
+    id: 'blitz_fleet_chalk',
+    title: 'Fleet Press Pavement Chalk',
+    district: 'fleet_press',
+    x: 98,
+    z: -140,
+    action: 'interact',
+    points: 50,
+  },
+  {
+    id: 'blitz_tearoom_drive',
+    title: 'WSPU Tea Room Petitions',
+    district: 'wspu_hq',
+    x: -146,
+    z: -12,
+    action: 'interact',
+    points: 55,
+  },
+  {
+    id: 'blitz_market_soapbox',
+    title: 'Market Square Soapbox',
+    district: 'market_square',
+    x: 124,
+    z: -32,
+    action: 'chant',
+    points: 65,
+  },
+  {
+    id: 'blitz_royal_mile_flyers',
+    title: 'Royal Mile Commuter Flyers',
+    district: 'royal_mile',
+    x: -95,
+    z: 184,
+    action: 'interact',
+    points: 60,
+  },
+  {
+    id: 'blitz_parliament_rally',
+    title: 'Parliament Square Rally',
+    district: 'parliament_square',
+    x: 148,
+    z: 148,
+    action: 'chant',
+    points: 80,
+  },
+];
+
+export interface MpFeedEvent {
+  id: number;
+  at: number;
+  text: string;
+  tone: 'info' | 'tag' | 'march' | 'score' | 'alert';
+}
+
+export interface MpPodiumEntry {
+  id: string;
+  name: string;
+  role: MpPlayerRole;
+  score: number;
+  statLabel: string;
+  isBot: boolean;
+}
+
+export interface MpRoundSummary {
+  mode: MpGameMode;
+  headline: string;
+  subtitle: string;
+  podium: MpPodiumEntry[];
+}
+
+export interface MpRoomSnapshot {
+  roomCode: string;
+  mode: MpGameMode;
+  phase: MpRoundPhase;
+  serverTime: number;
+  countdownSec: number;
+  remainingSec: number;
+  settings: MpRoomSettings;
+  hostConnected: boolean;
+  players: MpPlayerState[];
+  grandMarch: MpGrandMarchState | null;
+  blitzNodes: MpBlitzNode[];
+  districtScores: Record<DistrictId, number>;
+  feed: MpFeedEvent[];
+  summary: MpRoundSummary | null;
+}
+
+export const MODE_LABELS: Readonly<Record<MpGameMode, { title: string; short: string; desc: string }>> = {
+  free_roam: {
+    title: 'Class City Free-Roam',
+    short: 'Free-Roam',
+    desc: 'Explore all 6 Edwardian districts together, ride trams & bicycles, and chant with classmates.',
+  },
+  infection_tag: {
+    title: 'Infection Tag: Cops & Campaigners',
+    short: 'Infection Tag',
+    desc: 'Bobbies hunt Campaigners across the city! Get tagged and you put on a Bobby helmet to join the chase.',
+  },
+  grand_march: {
+    title: 'Live Class Grand March',
+    short: 'Grand March',
+    desc: 'Assemble at Assembly Arch and march together across 5 landmarks to deliver the Class Petition at Parliament!',
+  },
+  district_blitz: {
+    title: 'District Rally Blitz',
+    short: 'Rally Blitz',
+    desc: 'Race across all 6 districts completing live petition tables, banner drops, and soapbox chants before time runs out!',
+  },
+};
+
+export const CHANT_SLOGANS: readonly string[] = [
+  'VOTES FOR WOMEN!',
+  'DEEDS NOT WORDS!',
+  'A GUDE CAUSE!',
+  'EQUAL VOTES NOW!',
+  'HEAR, HEAR!',
+  'MARCH TOGETHER!',
+];
+
+// ============================================================================
+// Wire Messages (Client <-> Server / Durable Object / Local BroadcastChannel)
+// ============================================================================
+
+export type ClientMessage =
+  | {
+      type: 'join';
+      roomCode: string;
+      name: string;
+      isHost: boolean;
+      outfitStyle: OutfitStyle;
+      sashColor: SashColor;
+    }
+  | {
+      type: 'state';
+      x: number;
+      z: number;
+      heading: number;
+      speed: number;
+      vehicleKind: VehicleKind | null;
+      district: DistrictId;
+    }
+  | {
+      type: 'customize';
+      name?: string;
+      outfitStyle: OutfitStyle;
+      sashColor: SashColor;
+    }
+  | {
+      type: 'chant';
+      text?: string;
+    }
+  | {
+      type: 'interact';
+      nodeId?: string;
+    }
+  | {
+      type: 'host_start_mode';
+      mode: MpGameMode;
+      settings?: Partial<MpRoomSettings>;
+    }
+  | {
+      type: 'host_update_settings';
+      settings: Partial<MpRoomSettings>;
+    }
+  | {
+      type: 'host_end_round';
+    }
+  | {
+      type: 'host_add_bots';
+      count: number;
+    }
+  | {
+      type: 'host_clear_bots';
+    }
+  | {
+      type: 'host_kick';
+      playerId: string;
+    }
+  | {
+      type: 'ping';
+      t: number;
+    };
+
+export type ServerMessage =
+  | {
+      type: 'welcome';
+      playerId: string;
+      isHost: boolean;
+      roomCode: string;
+      snapshot: MpRoomSnapshot;
+    }
+  | {
+      type: 'snapshot';
+      snapshot: MpRoomSnapshot;
+    }
+  | {
+      type: 'teleport';
+      x: number;
+      z: number;
+      heading: number;
+      reason: string;
+    }
+  | {
+      type: 'sfx';
+      sfx: 'whistle' | 'crowd_cheer' | 'mission_complete' | 'chant' | 'banner_unfurl';
+    }
+  | {
+      type: 'toast';
+      text: string;
+      tone: 'info' | 'support' | 'press' | 'alert';
+    }
+  | {
+      type: 'error';
+      message: string;
+    }
+  | {
+      type: 'pong';
+      t: number;
+    };
+
+const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+export function generateRoomCode(length = 4): string {
+  let code = '';
+  for (let i = 0; i < length; i += 1) {
+    const idx = Math.floor(Math.random() * ROOM_ALPHABET.length);
+    code += ROOM_ALPHABET[idx];
+  }
+  return code;
+}
+
+export function normalizeRoomCode(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6);
+}
+
+export function sanitizePlayerName(raw: string, fallback = 'Campaigner'): string {
+  const cleaned = raw
+    .replace(/[\r\n\t]/g, ' ')
+    .replace(/[^a-zA-Z0-9 '\-]/g, '')
+    .trim()
+    .slice(0, 16);
+  return cleaned.length > 0 ? cleaned : fallback;
+}

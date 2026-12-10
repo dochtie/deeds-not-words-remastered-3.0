@@ -1,0 +1,12 @@
+name = "dnw-multiplayer"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[durable_objects]
+bindings = [
+  { name = "CLASSROOM_ROOMS", class_name = "ClassroomRoomDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ClassroomRoomDO"]

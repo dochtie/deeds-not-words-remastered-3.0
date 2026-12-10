@@ -63,12 +63,25 @@ import { StepChallengeOverlay } from './ui/stepChallenge';
 
 import { ReadAloudController } from './ui/tts';
 import { MinimapRenderer } from './ui/minimap';
-import { HudController } from './ui/hud';
+import { HudController, type HudMultiplayerBannerData } from './ui/hud';
 import { ModalController } from './ui/modals';
 import { TimingBarOverlay } from './ui/timingBar';
 import { IndoorMiniGameController } from './ui/indoorMiniGame';
 
 import { installReadOnlyTelemetry } from './core/telemetry';
+import {
+  MODE_LABELS,
+  normalizeRoomCode,
+  type MpRoomSnapshot,
+} from './multiplayer/protocol';
+import {
+  MultiplayerClient,
+  getSavedServerUrl,
+  type MpConnectOptions,
+} from './multiplayer/client';
+import { RemotePlayerRenderer } from './multiplayer/remotePlayers';
+import { HostWhiteboardController } from './multiplayer/hostWhiteboard';
+import { MultiplayerLobbyModal } from './multiplayer/lobbyModal';
 
 const MAX_DT_SEC = 0.05;
 const VEHICLE_INTERACT_RADIUS_M = 5.5;
@@ -834,6 +847,9 @@ function bootstrap(): void {
         openPauseModal();
       }
     },
+    onLeaveMultiplayer: () => {
+      leaveMultiplayerRoom();
+    },
     // Invert vertical touch axis: hud.ts emits z = -1 for Up, while InputManager expects z = +1 for Forward
     onTouchAxis: (x: number, z: number) => {
       input.setTouchAxis(x, -z);
@@ -1024,9 +1040,278 @@ function bootstrap(): void {
       onToggleFullscreen: () => {
         toggleFullscreen();
       },
+
+      onOpenMultiplayer: (customization: PlayerCustomization, pupilName: string) => {
+        soundEngine.unlock();
+        store.setCustomization(customization);
+        if (pupilName.trim()) store.setPupilName(pupilName);
+        player.applyCustomization(store.getState().customization);
+        openMultiplayerLobby();
+      },
     },
     tts.isSupported(),
   );
+
+  // 6b. Classroom Multiplayer Controllers (Room Code, Mini-Games & Host Whiteboard)
+  const remotePlayers = new RemotePlayerRenderer(scene);
+  let mpReturnScreen: 'title' | 'playing' = 'title';
+  let hostSpectatorAngle = 0;
+  let hostFollowId: string | null = null;
+  let mpLastPhase: string = '';
+
+  const formatMpTimer = (sec: number): string => {
+    const s = Math.max(0, Math.ceil(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r < 10 ? '0' : ''}${r}`;
+  };
+
+  const syncMultiplayerState = (snap: MpRoomSnapshot): void => {
+    remotePlayers.syncSnapshot(snap, mpClient.getPlayerId());
+
+    if (mpClient.isHost()) {
+      hostWhiteboard.updateSnapshot(snap);
+      return;
+    }
+
+    const me = snap.players.find((p) => p.id === mpClient.getPlayerId());
+    if (me) {
+      const isBobby = snap.mode === 'infection_tag' && me.role === 'bobby';
+      player.setBobbyDisguise(isBobby);
+      player.setSpeedMultiplier(isBobby ? 1.13 : 1.0);
+      player.setCarryPlacard(snap.mode === 'grand_march' && !vehicles.getActiveVehicle());
+
+      // Enforce vehicle policy if host switched to foot_only or bicycles_only mid-session
+      const activeVeh = vehicles.getActiveVehicle();
+      if (activeVeh) {
+        const disallowed =
+          snap.settings.vehiclePolicy === 'foot_only' ||
+          (snap.settings.vehiclePolicy === 'bicycles_only' && activeVeh.kind !== 'bicycle');
+        if (disallowed) {
+          exitVehicleCleanly();
+          hud.showToast(
+            snap.settings.vehiclePolicy === 'foot_only'
+              ? 'Host set this round to On Foot Only!'
+              : 'Host set this round to Bicycles Only!',
+            'info',
+          );
+        }
+      }
+
+      // Extra Police Patrols toggle from Host
+      if (snap.settings.extraPolice && !isBobby && store.getState().alertStars < 2) {
+        store.setAlertStars(2);
+      } else if (!snap.settings.extraPolice && store.getState().alertStars > 0) {
+        store.setAlertStars(0);
+      }
+
+      // Build compact pupil HUD banner
+      let timerText = '';
+      if (snap.phase === 'countdown') {
+        timerText = `START ${Math.ceil(snap.countdownSec)}s`;
+      } else if (snap.phase === 'active' && snap.mode !== 'free_roam') {
+        timerText = formatMpTimer(snap.remainingSec);
+      } else if (snap.phase === 'finished') {
+        timerText = 'DONE';
+      }
+
+      let roleBadge = '🟣 CAMPAIGNER';
+      let roleTone: HudMultiplayerBannerData['roleTone'] = 'campaigner';
+      let subText = `${snap.players.length} in city • Press [Space] to chant!`;
+
+      if (snap.mode === 'infection_tag') {
+        const remainingCamps = snap.players.filter((p) => p.role === 'campaigner').length;
+        if (isBobby) {
+          roleBadge = '👮 BOBBY — TAG!';
+          roleTone = 'bobby';
+          subText = `${remainingCamps} Campaigner${remainingCamps === 1 ? '' : 's'} left • [Space] Whistle`;
+        } else {
+          roleBadge = '🟣 EVADE BOBBIES!';
+          roleTone = 'campaigner';
+          subText = `${remainingCamps} surviving • Stay clear of flashing red radar dots!`;
+        }
+      } else if (snap.mode === 'grand_march' && snap.grandMarch) {
+        const gm = snap.grandMarch;
+        roleBadge = `🚩 MARCH ${gm.checkpointIndex + 1}/${gm.totalCheckpoints}`;
+        roleTone = 'march';
+        subText = `${gm.checkpointTitle} • In Zone ${gm.playersInZone}/${gm.playersRequired} • Chants ${gm.chantsCollected}/${gm.chantsRequired}`;
+      } else if (snap.mode === 'district_blitz') {
+        roleBadge = '⚡ RALLY BLITZ';
+        roleTone = 'blitz';
+        subText = `Race to the ${snap.blitzNodes.length} glowing beacons & press [E] or [Space]!`;
+      }
+
+      if (snap.phase === 'finished' && snap.summary) {
+        subText = `🏆 ${snap.summary.headline}`;
+      }
+
+      hud.updateMultiplayerBanner({
+        roomCode: snap.roomCode,
+        modeLabel: MODE_LABELS[snap.mode].short,
+        timerText,
+        roleBadge,
+        roleTone,
+        scoreText: `${me.score} pts`,
+        subText,
+      });
+
+      if (snap.phase === 'finished' && mpLastPhase !== 'finished' && snap.summary) {
+        hud.showToast(`🏆 ${snap.summary.headline}`, 'support');
+      }
+      mpLastPhase = snap.phase;
+    }
+  };
+
+  const leaveMultiplayerRoom = (): void => {
+    const wasHost = mpClient.isHost();
+    mpClient.disconnect(true);
+    remotePlayers.clear();
+    hostWhiteboard.hide();
+    hostFollowId = null;
+    mpLastPhase = '';
+    player.setBobbyDisguise(false);
+    player.setSpeedMultiplier(1.0);
+    player.setCarryPlacard(false);
+    player.setVisible(true);
+    hud.updateMultiplayerBanner(null);
+
+    if (wasHost || mpReturnScreen === 'title') {
+      store.setScreen('title');
+      modals.showTitle(store.getState(), store.hasExistingSave());
+    } else {
+      modals.hideAll();
+      store.setScreen('playing');
+      syncWorldMarkers();
+      hud.showToast('Returned to Single-Player Edinburgh.', 'info');
+    }
+  };
+
+  const hostWhiteboard = new HostWhiteboardController(modalRoot, CITY_LAYOUT, {
+    onStartMode: (mode, settings) => mpClient.hostStartMode(mode, settings),
+    onUpdateSettings: (settings) => mpClient.hostUpdateSettings(settings),
+    onEndRound: () => mpClient.hostEndRound(),
+    onAddBots: (count) => mpClient.hostAddBots(count),
+    onClearBots: () => mpClient.hostClearBots(),
+    onKickPlayer: (pid) => mpClient.hostKick(pid),
+    onToggleView3D: () => {
+      needsStaticRender = true;
+    },
+    onFollowPlayer: (pid) => {
+      hostFollowId = pid;
+    },
+    onCopyJoinLink: () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', mpClient.getRoomCode());
+      const srv = getSavedServerUrl();
+      if (mpClient.getTransport() === 'ws' && srv) {
+        url.searchParams.set('server', srv);
+      } else {
+        url.searchParams.delete('server');
+      }
+      try {
+        navigator.clipboard?.writeText(url.toString()).catch(() => undefined);
+      } catch {
+        // Ignore clipboard errors in non-secure contexts
+      }
+    },
+    onToggleMute: () => {
+      soundEngine.unlock();
+      toggleMute();
+    },
+    onLeaveHost: () => leaveMultiplayerRoom(),
+  });
+
+  const mpLobby = new MultiplayerLobbyModal(modalRoot, {
+    onConnect: (options: MpConnectOptions) => {
+      soundEngine.unlock();
+      mpClient.connect(options);
+    },
+    onClose: () => {
+      if (mpReturnScreen === 'title') {
+        store.setScreen('title');
+        modals.showTitle(store.getState(), store.hasExistingSave());
+      } else {
+        closeModalToPlaying();
+      }
+    },
+  });
+
+  const mpClient = new MultiplayerClient({
+    onConnected: (info) => {
+      exitIndoorRoom(false);
+      exitVehicleCleanly();
+      stopGrandMarchCleanly();
+      mpLastPhase = info.snapshot.phase;
+
+      if (info.isHost) {
+        store.setScreen('host_whiteboard');
+        player.setVisible(false);
+        hud.updateMultiplayerBanner(null);
+        const label =
+          info.transport === 'ws' ? '🌐 Live Server' : '💻 Local Practice / Multi-Tab';
+        hostWhiteboard.show(info.roomCode, label, info.snapshot);
+        remotePlayers.syncSnapshot(info.snapshot, info.playerId);
+      } else {
+        modals.hideAll();
+        store.setScreen('playing');
+        player.setVisible(true);
+        // Hide single-player story beacons while in multiplayer room
+        markers.syncMissions([], null, []);
+        syncMultiplayerState(info.snapshot);
+        hud.showToast(`Joined Classroom Room ${info.roomCode}!`, 'support');
+      }
+    },
+    onSnapshot: (snapshot) => {
+      syncMultiplayerState(snapshot);
+    },
+    onTeleport: (pos) => {
+      exitVehicleCleanly();
+      player.teleport({ x: pos.x, z: pos.z }, pos.heading);
+      store.setLocationContext(getDistrictAt(pos.x, pos.z), false);
+      if (pos.reason) {
+        hud.showToast(pos.reason, 'info');
+      }
+    },
+    onSfx: (sfx) => {
+      soundEngine.playSfx(sfx);
+    },
+    onToast: (text, tone) => {
+      if (!mpClient.isHost()) {
+        hud.showToast(text, tone);
+      }
+    },
+    onError: (message) => {
+      if (store.getState().screen === 'multiplayer_lobby') {
+        mpLobby.showStatus(message);
+      } else {
+        hud.showToast(message, 'alert');
+      }
+    },
+    onDisconnected: (reason) => {
+      leaveMultiplayerRoom();
+      hud.showToast(reason, 'info');
+    },
+  });
+
+  const openMultiplayerLobby = (prefillRoomCode?: string): void => {
+    const curr = store.getState().screen;
+    if (curr === 'title' || curr === 'playing' || curr === 'pause') {
+      mpReturnScreen = curr === 'title' ? 'title' : 'playing';
+    }
+    if (mpClient.isConnected()) {
+      mpClient.disconnect(true);
+      remotePlayers.clear();
+      hostWhiteboard.hide();
+      hud.updateMultiplayerBanner(null);
+    }
+    store.setScreen('multiplayer_lobby');
+    const st = store.getState();
+    mpLobby.show({
+      pupilName: st.pupilName ?? '',
+      customization: st.customization,
+      prefillRoomCode,
+    });
+  };
 
   // Sync body dyslexia class and audio mute on every store update
   store.subscribe((nextState) => {
@@ -1102,9 +1387,16 @@ function bootstrap(): void {
     needsStaticRender = true;
   });
 
-  // Initial sync & Title screen mount
+  // Initial sync & Title screen mount (or auto-open Classroom Multiplayer if ?room=XXXX is in URL)
   syncWorldMarkers();
-  modals.showTitle(store.getState(), store.hasExistingSave());
+  const urlRoomParam = normalizeRoomCode(
+    new URLSearchParams(window.location.search).get('room') ?? '',
+  );
+  if (urlRoomParam.length >= 3) {
+    openMultiplayerLobby(urlRoomParam);
+  } else {
+    modals.showTitle(store.getState(), store.hasExistingSave());
+  }
   hud.update(store.getState(), null, null, 0);
 
   // 9. Contextual Interaction Prompt Helper
@@ -1117,6 +1409,35 @@ function bootstrap(): void {
     const px = player.position.x;
     const pz = player.position.z;
     const activeVeh = vehicles.getActiveVehicle();
+
+    // Priority 0: Classroom Multiplayer active mini-game prompts
+    if (mpClient.isConnected() && !mpClient.isHost()) {
+      const mpSnap = mpClient.getSnapshot();
+      if (mpSnap?.mode === 'grand_march' && mpSnap.grandMarch && !mpSnap.grandMarch.completed) {
+        const gm = mpSnap.grandMarch;
+        const d = dist2D(px, pz, gm.checkpointPos.x, gm.checkpointPos.z);
+        if (d <= gm.checkpointRadius) {
+          markers.setPrompt(null, '');
+          return `[Space / E] Chant Together at ${gm.checkpointTitle}! (${gm.chantsCollected}/${gm.chantsRequired})`;
+        }
+        markers.setPrompt(null, '');
+        return `March to ${gm.checkpointTitle} (${Math.round(d)}m) — follow the golden beam!`;
+      }
+      if (mpSnap?.mode === 'district_blitz' && mpSnap.phase === 'active') {
+        for (let i = 0; i < mpSnap.blitzNodes.length; i += 1) {
+          const n = mpSnap.blitzNodes[i];
+          if (dist2D(px, pz, n.x, n.z) <= n.radius) {
+            promptWorldPosScratch.x = n.x;
+            promptWorldPosScratch.y = 3.1;
+            promptWorldPosScratch.z = n.z;
+            markers.setPrompt(promptWorldPosScratch, n.action === 'chant' ? '[Space]' : '[E]');
+            return n.action === 'chant'
+              ? `[Space / E] ${n.title} (+${n.points} pts)!`
+              : `[E] Complete ${n.title} (+${n.points} pts)!`;
+          }
+        }
+      }
+    }
 
     // Priority 1: Active mission step prompts
     if (activeStep) {
@@ -1404,7 +1725,45 @@ function bootstrap(): void {
         return;
       }
 
-      // Static modals (pause, briefing, newspaper, scrapbook, report): render once on transition/resize only
+      // Live Teacher Host Whiteboard Mode (2D Overview Map or 3D Spectator Flyover)
+      if (activeScreen === 'host_whiteboard') {
+        remotePlayers.update(dt);
+        hostWhiteboard.renderMapFrame(dt);
+        hud.update(store.getState(), null, null, 0);
+
+        if (hostWhiteboard.isView3D()) {
+          hostSpectatorAngle += dt * 0.22;
+          const followPos = hostFollowId
+            ? remotePlayers.getAvatarPosition(hostFollowId)
+            : null;
+          if (followPos) {
+            const dist = 16;
+            const targetCamX = followPos.x - Math.sin(followPos.heading) * dist;
+            const targetCamZ = followPos.z - Math.cos(followPos.heading) * dist;
+            camera.position.x += (targetCamX - camera.position.x) * Math.min(1, dt * 4);
+            camera.position.y += (11 - camera.position.y) * Math.min(1, dt * 4);
+            camera.position.z += (targetCamZ - camera.position.z) * Math.min(1, dt * 4);
+            camera.lookAt(followPos.x, 1.8, followPos.z);
+          } else {
+            const radius = 195;
+            camera.position.set(
+              Math.cos(hostSpectatorAngle) * radius,
+              115,
+              Math.sin(hostSpectatorAngle) * radius,
+            );
+            camera.lookAt(0, 0, 0);
+          }
+          city.update(dt);
+          particles.update(dt, city.chimneyTops);
+          renderFrame();
+        } else if (needsStaticRender || screenChanged) {
+          renderFrame();
+          needsStaticRender = false;
+        }
+        return;
+      }
+
+      // Static modals (pause, briefing, newspaper, scrapbook, report, multiplayer_lobby): render once on transition/resize only
       if (screenChanged) hideSpeechBubbles();
       if (needsStaticRender || screenChanged) {
         hud.update(store.getState(), director.getActiveStep(), null, 0);
@@ -1554,17 +1913,31 @@ function bootstrap(): void {
           VEHICLE_INTERACT_RADIUS_M,
         );
         if (nearestVeh) {
-          const entered = vehicles.enterVehicle(nearestVeh.id);
-          if (entered) {
-            // Keep character visibly riding on Bicycle, open-top Motorcar, and open-top Tram upper deck!
-            player.setVisible(entered.kind !== 'delivery_van');
-            player.position.x = entered.x;
-            player.position.z = entered.z;
-            player.heading = entered.heading;
-            store.setActiveVehicle(entered.id, entered.kind);
-            soundEngine.playSfx(vehicleMountSfx(entered.kind));
-            const verb = entered.kind === 'tram' ? 'Aboard' : 'Borrowed';
-            hud.showToast(`${verb} ${VEHICLE_LABELS[entered.kind]}!`, 'info');
+          const mpSnap = mpClient.isConnected() ? mpClient.getSnapshot() : null;
+          const vehPolicy = mpSnap?.settings.vehiclePolicy ?? 'all';
+          if (
+            vehPolicy === 'foot_only' ||
+            (vehPolicy === 'bicycles_only' && nearestVeh.kind !== 'bicycle')
+          ) {
+            hud.showToast(
+              vehPolicy === 'foot_only'
+                ? 'This classroom round is On Foot Only!'
+                : 'This classroom round is Bicycles Only!',
+              'info',
+            );
+          } else {
+            const entered = vehicles.enterVehicle(nearestVeh.id);
+            if (entered) {
+              // Keep character visibly riding on Bicycle, open-top Motorcar, and open-top Tram upper deck!
+              player.setVisible(entered.kind !== 'delivery_van');
+              player.position.x = entered.x;
+              player.position.z = entered.z;
+              player.heading = entered.heading;
+              store.setActiveVehicle(entered.id, entered.kind);
+              soundEngine.playSfx(vehicleMountSfx(entered.kind));
+              const verb = entered.kind === 'tram' ? 'Aboard' : 'Borrowed';
+              hud.showToast(`${verb} ${VEHICLE_LABELS[entered.kind]}!`, 'info');
+            }
           }
         }
       }
@@ -2077,7 +2450,40 @@ function bootstrap(): void {
       }
     }
 
-    // Non-Violent Arrest & Spinning Bail Newspaper Flow
+    // Classroom Multiplayer: Update remote classmates & send local pupil state/actions
+    if (mpClient.isConnected() && !mpClient.isHost()) {
+      remotePlayers.update(dt);
+      const activeMpVeh = vehicles.getActiveVehicle();
+      const playerSpeed = activeMpVeh ? Math.abs(activeMpVeh.speed) : player.getHorizontalSpeed();
+      const curDistrict = getDistrictAt(player.position.x, player.position.z);
+      mpClient.sendPlayerState(
+        player.position.x,
+        player.position.z,
+        player.heading,
+        playerSpeed,
+        activeMpVeh ? activeMpVeh.kind : null,
+        curDistrict,
+        now,
+      );
+
+      if (snap.jumpOrAction) {
+        mpClient.sendChant();
+        const mpSnap = mpClient.getSnapshot();
+        const me = mpSnap?.players.find((p) => p.id === mpClient.getPlayerId());
+        if (mpSnap?.mode === 'infection_tag' && me?.role === 'bobby') {
+          soundEngine.playSfx('whistle');
+        } else {
+          soundEngine.playSfx('chant');
+          if (!activeMpVeh) player.triggerWave('placard');
+          particles.spawnCheerSparkles({ x: player.position.x, y: 1.7, z: player.position.z });
+        }
+      }
+      if (snap.interactJustPressed) {
+        mpClient.sendInteract();
+      }
+    }
+
+    // Non-Violent Arrest & Spinning Bail Newspaper Flow (single-player only; in MP Extra Police resets cleanly)
     const stateAfterDirector = store.getState();
     if (
       stateAfterDirector.screen === 'playing' &&
@@ -2086,18 +2492,26 @@ function bootstrap(): void {
       !stateAfterDirector.inSafeHouse &&
       stateAfterDirector.alertStars > 0
     ) {
-      exitVehicleCleanly();
-      timingBar.close();
-      player.teleport(CITY_LAYOUT.bailHouseRespawn, 0);
-      player.setVisible(true);
-      npcs.resetBobbiesAfterBail();
-      city.setAlertBarricades(0);
+      if (mpClient.isConnected()) {
+        exitVehicleCleanly();
+        player.teleport(CITY_LAYOUT.bailHouseRespawn, 0);
+        npcs.resetBobbiesAfterBail();
+        hud.showToast('Caught by an Edwardian patrol! Escorted back to Calton Bail House!', 'alert');
+        soundEngine.playSfx('whistle');
+      } else {
+        exitVehicleCleanly();
+        timingBar.close();
+        player.teleport(CITY_LAYOUT.bailHouseRespawn, 0);
+        player.setVisible(true);
+        npcs.resetBobbiesAfterBail();
+        city.setAlertBarricades(0);
 
-      const arrestIssue = store.recordArrest();
-      store.setLocationContext(getDistrictAt(player.position.x, player.position.z), false);
-      syncWorldMarkers();
-      soundEngine.playSfx('newspaper_press');
-      openNewspaperModal(arrestIssue, false);
+        const arrestIssue = store.recordArrest();
+        store.setLocationContext(getDistrictAt(player.position.x, player.position.z), false);
+        syncWorldMarkers();
+        soundEngine.playSfx('newspaper_press');
+        openNewspaperModal(arrestIssue, false);
+      }
     }
 
     // Update Live Edwardian Street Events (Soapbox Debates, Newsboy Rushes, Flash Banners, Bandstand Sing-Alongs)
@@ -2222,6 +2636,65 @@ function bootstrap(): void {
       minimapFrameScratch.waypoint = waypointScratch;
     } else {
       minimapFrameScratch.waypoint = null;
+    }
+
+    if (mpClient.isConnected() && !mpClient.isHost()) {
+      const mpSnap = mpClient.getSnapshot();
+      const myId = mpClient.getPlayerId();
+      if (mpSnap) {
+        minimapFrameScratch.remotePlayers = mpSnap.players
+          .filter((p) => p.id !== myId)
+          .map((p) => ({
+            x: p.x,
+            z: p.z,
+            name: p.name,
+            isBobby: p.role === 'bobby',
+          }));
+
+        if (mpSnap.mode === 'grand_march' && mpSnap.grandMarch && !mpSnap.grandMarch.completed) {
+          waypointScratch.x = mpSnap.grandMarch.checkpointPos.x;
+          waypointScratch.z = mpSnap.grandMarch.checkpointPos.z;
+          waypointScratch.color = 'gold';
+          minimapFrameScratch.waypoint = waypointScratch;
+          minimapFrameScratch.mpObjectives = [
+            {
+              x: mpSnap.grandMarch.checkpointPos.x,
+              z: mpSnap.grandMarch.checkpointPos.z,
+              color: 'gold',
+            },
+          ];
+        } else if (mpSnap.mode === 'district_blitz' && mpSnap.blitzNodes.length > 0) {
+          let nearestNode = mpSnap.blitzNodes[0];
+          let bestD = dist2D(player.position.x, player.position.z, nearestNode.x, nearestNode.z);
+          for (let i = 1; i < mpSnap.blitzNodes.length; i += 1) {
+            const d = dist2D(
+              player.position.x,
+              player.position.z,
+              mpSnap.blitzNodes[i].x,
+              mpSnap.blitzNodes[i].z,
+            );
+            if (d < bestD) {
+              bestD = d;
+              nearestNode = mpSnap.blitzNodes[i];
+            }
+          }
+          waypointScratch.x = nearestNode.x;
+          waypointScratch.z = nearestNode.z;
+          waypointScratch.color = nearestNode.action === 'chant' ? 'purple' : 'green';
+          minimapFrameScratch.waypoint = waypointScratch;
+          minimapFrameScratch.mpObjectives = mpSnap.blitzNodes.map((n) => ({
+            x: n.x,
+            z: n.z,
+            color: n.action === 'chant' ? 'purple' : 'green',
+          }));
+        } else {
+          minimapFrameScratch.waypoint = null;
+          minimapFrameScratch.mpObjectives = undefined;
+        }
+      }
+    } else {
+      minimapFrameScratch.remotePlayers = undefined;
+      minimapFrameScratch.mpObjectives = undefined;
     }
 
     minimapFrameScratch.streetEvent = activeStreetEv ? activeStreetEv.def.pos : null;

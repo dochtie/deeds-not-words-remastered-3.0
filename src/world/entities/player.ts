@@ -221,6 +221,7 @@ export class PlayerController {
   private readonly hatScarfGroup: THREE.Group;
   private readonly hatMortarGroup: THREE.Group;
   private readonly hatTamGroup: THREE.Group;
+  private readonly hatBobbyGroup: THREE.Group;
   private readonly capeMesh: THREE.Mesh;
   private readonly creelProp: THREE.Group;
   private readonly capeMat: THREE.MeshLambertMaterial;
@@ -234,6 +235,12 @@ export class PlayerController {
   private readonly sleeveMat: THREE.MeshLambertMaterial;
   private readonly sashMat: THREE.MeshLambertMaterial;
   private readonly sashTextures: Record<SashColor, THREE.CanvasTexture | null>;
+
+  // Classroom Multiplayer cosmetics & speed overrides
+  private lastCustomization: PlayerCustomization;
+  private bobbyDisguise = false;
+  private speedMultiplier = 1;
+  private carryPlacard = false;
 
   /** Set when a foot lands; read & cleared by consumeFootstep() for the sound engine. */
   private footstepPending = false;
@@ -592,6 +599,27 @@ export class PlayerController {
     );
     this.bodyGroup.add(this.hatTamGroup);
 
+    // Victorian Bobby Helmet (for Infection Tag multiplayer mode)
+    this.hatBobbyGroup = new THREE.Group();
+    this.hatBobbyGroup.position.y = 1.62;
+    const bobbyDomeGeo = new THREE.CylinderGeometry(0.14, 0.21, 0.28, 10);
+    bobbyDomeGeo.translate(0, 0.14, 0);
+    const bobbyBrimGeo = new THREE.CylinderGeometry(0.24, 0.26, 0.04, 10);
+    const bobbyBadgeGeo = new THREE.BoxGeometry(0.08, 0.09, 0.04);
+    bobbyBadgeGeo.translate(0, 0.12, 0.18);
+    this.hatBobbyGroup.add(
+      new THREE.Mesh(
+        mergeColoredParts([
+          { geo: bobbyDomeGeo, color: 0x102042 },
+          { geo: bobbyBrimGeo, color: 0x102042 },
+          { geo: bobbyBadgeGeo, color: 0xe0b23a },
+        ]),
+        vertexColorMat,
+      ),
+    );
+    this.hatBobbyGroup.visible = false;
+    this.bodyGroup.add(this.hatBobbyGroup);
+
     // v2.2 ink outlines on the avatar's body parts (not the floor shadow or props)
     attachGroupOutlines(
       this.bodyGroup,
@@ -602,11 +630,64 @@ export class PlayerController {
         (m.material as THREE.Material).side !== THREE.DoubleSide,
     );
 
+    this.lastCustomization = { ...customization };
     this.applyCustomization(customization);
     this.syncMeshTransform();
   }
 
+  getHorizontalSpeed(): number {
+    return Math.hypot(this.velX, this.velZ);
+  }
+
+  setSpeedMultiplier(mult: number): void {
+    this.speedMultiplier = clamp(mult, 0.5, 1.8);
+  }
+
+  setCarryPlacard(active: boolean): void {
+    this.carryPlacard = active;
+    if (active) {
+      this.placardProp.visible = true;
+    } else if (this.waveTimer <= 0) {
+      this.placardProp.visible = false;
+    }
+  }
+
+  setBobbyDisguise(active: boolean): void {
+    if (this.bobbyDisguise === active) return;
+    this.bobbyDisguise = active;
+    if (active) {
+      this.hatCoatGroup.visible = false;
+      this.hatBoaterGroup.visible = false;
+      this.hatCapGroup.visible = false;
+      this.hatScarfGroup.visible = false;
+      this.hatMortarGroup.visible = false;
+      this.hatTamGroup.visible = false;
+      this.hatBobbyGroup.visible = true;
+      this.capeMesh.visible = false;
+      this.creelProp.visible = false;
+      this.torsoMat.map = null;
+      this.torsoMat.color.setHex(0x132448);
+      this.torsoMat.needsUpdate = true;
+      this.skirtMat.map = null;
+      this.skirtMat.color.setHex(0x0f1c38);
+      this.skirtMat.needsUpdate = true;
+      this.sleeveMat.map = null;
+      this.sleeveMat.color.setHex(0x132448);
+      this.sleeveMat.needsUpdate = true;
+      this.sashMat.map = null;
+      this.sashMat.color.setHex(0x132448);
+      this.sashMat.needsUpdate = true;
+      this.coatSkirtMesh.scale.set(0.88, 0.78, 0.88);
+    } else {
+      this.hatBobbyGroup.visible = false;
+      this.applyCustomization(this.lastCustomization);
+    }
+  }
+
   applyCustomization(customization: PlayerCustomization): void {
+    this.lastCustomization = { ...customization };
+    if (this.bobbyDisguise) return;
+    this.hatBobbyGroup.visible = false;
     const style: OutfitStyle = customization.outfitStyle;
     const sash: SashColor = customization.sashColor;
 
@@ -753,7 +834,7 @@ export class PlayerController {
       this.waveTimer = Math.max(0, this.waveTimer - safeDt);
       if (this.waveTimer === 0) {
         this.megaphoneProp.visible = false;
-        this.placardProp.visible = false;
+        this.placardProp.visible = this.carryPlacard;
       }
     }
 
@@ -842,7 +923,7 @@ export class PlayerController {
         wishZ /= wishMag;
       }
 
-      const topSpeed = input.sprint ? SPRINT_SPEED : WALK_SPEED;
+      const topSpeed = (input.sprint ? SPRINT_SPEED : WALK_SPEED) * this.speedMultiplier;
       const targetVx = wishX * topSpeed;
       const targetVz = wishZ * topSpeed;
       const blendRate = wishMag > 0.05 ? ACCEL_RATE : DECEL_RATE;
@@ -935,6 +1016,10 @@ export class PlayerController {
         this.rightArmPivot.rotation.x = -2.45 + waveSwing;
         this.rightArmPivot.rotation.z = -0.25 + waveSwing * 0.5;
       }
+    } else if (this.carryPlacard && !followTarget) {
+      this.placardProp.visible = true;
+      this.rightArmPivot.rotation.x = -2.25;
+      this.rightArmPivot.rotation.z = -0.16;
     }
 
     this.syncMeshTransform();

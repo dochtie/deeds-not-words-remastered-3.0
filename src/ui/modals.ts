@@ -43,6 +43,8 @@ export interface ModalCallbacks {
   onSetPupilName(name: string): void;
   onOpenCertificate(): void;
   onToggleFullscreen(): void;
+  // v3.0 Classroom Multiplayer
+  onOpenMultiplayer(customization: PlayerCustomization, pupilName: string): void;
 }
 
 const DISTRICT_NAMES: Readonly<Record<DistrictId, string>> = CITY_LAYOUT.districts.reduce(
@@ -435,7 +437,23 @@ export class ModalController {
       );
     });
 
-    ctaStack.append(playBtn, newBtn);
+    const mpBtn = createElement(
+      'button',
+      'dnw-btn dnw-btn--secondary dnw-btn--mp',
+      '🏛 Classroom Multiplayer (Room Code & Host Mode)',
+    );
+    mpBtn.type = 'button';
+    mpBtn.dataset.testid = 'btn-open-multiplayer';
+    mpBtn.addEventListener('click', () => {
+      this.callbacks.onStopReadAloud();
+      this.callbacks.onSetPupilName(nameInput.value);
+      this.callbacks.onOpenMultiplayer(
+        { outfitStyle: selectedOutfit, sashColor: selectedSash },
+        nameInput.value,
+      );
+    });
+
+    ctaStack.append(playBtn, mpBtn, newBtn);
 
     // Quick Classroom Accessibility Row
     const quickBar = createElement('div', 'dnw-title-quick-bar');
@@ -1244,7 +1262,19 @@ export class ModalController {
       }
     });
 
-    teacherActions.append(openReportBtn, resetBtn);
+    const openMpBtn = createElement(
+      'button',
+      'dnw-btn dnw-btn--primary',
+      '🏛 Classroom Multiplayer / Host Mode',
+    );
+    openMpBtn.type = 'button';
+    openMpBtn.dataset.testid = 'btn-teacher-open-multiplayer';
+    openMpBtn.addEventListener('click', () => {
+      this.callbacks.onStopReadAloud();
+      this.callbacks.onOpenMultiplayer(state.customization, state.pupilName ?? '');
+    });
+
+    teacherActions.append(openMpBtn, openReportBtn, resetBtn);
 
     rightCol.append(teacherModes, jumpHeading, jumpGrid, teacherActions, confirmWrap, buildClassProgressPanel());
     columns.append(leftCol, rightCol);
