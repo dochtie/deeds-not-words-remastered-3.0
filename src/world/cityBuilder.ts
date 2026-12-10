@@ -741,8 +741,10 @@ export function buildEdwardianCity(
     for (const iz of blvdCenters) {
       for (const offset of [-13.5, 13.5]) {
         for (const s of [-6, 0, 6]) {
-          curbParts.push(transformedBox(2.4, 0.05, 2.2, ix + offset, 0.105, iz + s));
-          curbParts.push(transformedBox(2.2, 0.05, 2.4, ix + s, 0.105, iz + offset));
+          // Top at 0.115: just under the tram-rail strip (0.13), so the rails run over the
+          // crossing instead of flickering where the two would otherwise share a height
+          curbParts.push(transformedBox(2.4, 0.05, 2.2, ix + offset, 0.09, iz + s));
+          curbParts.push(transformedBox(2.2, 0.05, 2.4, ix + s, 0.09, iz + offset));
         }
       }
     }
@@ -797,7 +799,15 @@ export function buildEdwardianCity(
   tramRibbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(tramPositions, 3));
   tramRibbonGeo.setAttribute('normal', new THREE.Float32BufferAttribute(tramNormals, 3));
   tramRibbonGeo.setAttribute('uv', new THREE.Float32BufferAttribute(tramUvs, 2));
-  const tramRibbonMat = trackMat(new THREE.MeshLambertMaterial({ map: textures.tramRail }));
+  // Depth bias keeps the rails drawn over the crossing stones and road at any distance
+  const tramRibbonMat = trackMat(
+    new THREE.MeshLambertMaterial({
+      map: textures.tramRail,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -4,
+    }),
+  );
   root.add(new THREE.Mesh(tramRibbonGeo, tramRibbonMat));
 
   // --- 5. Instanced Buildings Grouped by Style + Pitched Slate Roofs + Contact Shadows ---
