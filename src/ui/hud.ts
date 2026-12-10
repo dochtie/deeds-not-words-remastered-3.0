@@ -12,8 +12,19 @@ export interface HudCallbacks {
   onCycleRadio(): void;
   onOpenScrapbook(): void;
   onOpenPause(): void;
+  onLeaveMultiplayer?(): void;
   onTouchAxis(x: number, z: number): void;
   onTouchAction(action: 'interact' | 'vehicle' | 'chant' | 'sprint'): void;
+}
+
+export interface HudMultiplayerBannerData {
+  roomCode: string;
+  modeLabel: string;
+  timerText: string;
+  roleBadge: string;
+  roleTone: 'campaigner' | 'bobby' | 'march' | 'blitz';
+  scoreText: string;
+  subText: string;
 }
 
 const DISTRICT_NAMES: Readonly<Record<DistrictId, string>> = CITY_LAYOUT.districts.reduce(
@@ -97,6 +108,14 @@ export class HudController {
   private readonly toastEl: HTMLDivElement;
   private readonly promptEl: HTMLDivElement;
   private readonly touchControlsEl: HTMLDivElement;
+  private readonly mpBannerEl: HTMLDivElement;
+  private readonly mpCodeEl: HTMLSpanElement;
+  private readonly mpModeEl: HTMLSpanElement;
+  private readonly mpTimerEl: HTMLSpanElement;
+  private readonly mpRoleEl: HTMLSpanElement;
+  private readonly mpScoreEl: HTMLSpanElement;
+  private readonly mpSubEl: HTMLDivElement;
+  private lastMpKey = '';
 
   private readonly activeDirs = new Set<'up' | 'down' | 'left' | 'right'>();
   private toastTimer: number | null = null;
@@ -388,8 +407,46 @@ export class HudController {
     // Touch Controls Overlay (responsive D-pad + Action buttons)
     this.touchControlsEl = this.buildTouchControls();
 
+    // Top-Center: Classroom Multiplayer Live Banner (hidden in single-player)
+    this.mpBannerEl = document.createElement('div');
+    this.mpBannerEl.className = 'dnw-mp-hud-banner';
+    this.mpBannerEl.dataset.testid = 'hud-mp-banner';
+    this.mpBannerEl.hidden = true;
+
+    const mpTopLine = document.createElement('div');
+    mpTopLine.className = 'dnw-mp-hud-row';
+    this.mpCodeEl = document.createElement('span');
+    this.mpCodeEl.className = 'dnw-mp-hud-code';
+    this.mpModeEl = document.createElement('span');
+    this.mpModeEl.className = 'dnw-mp-hud-mode';
+    this.mpTimerEl = document.createElement('span');
+    this.mpTimerEl.className = 'dnw-mp-hud-timer';
+    this.mpRoleEl = document.createElement('span');
+    this.mpRoleEl.className = 'dnw-mp-hud-role';
+    this.mpScoreEl = document.createElement('span');
+    this.mpScoreEl.className = 'dnw-mp-hud-score';
+    const mpLeaveBtn = document.createElement('button');
+    mpLeaveBtn.type = 'button';
+    mpLeaveBtn.className = 'dnw-hud-btn dnw-hud-btn--compact dnw-mp-hud-leave';
+    mpLeaveBtn.textContent = 'Leave';
+    mpLeaveBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onLeaveMultiplayer?.();
+    });
+    mpTopLine.append(
+      this.mpCodeEl,
+      this.mpModeEl,
+      this.mpTimerEl,
+      this.mpRoleEl,
+      this.mpScoreEl,
+      mpLeaveBtn,
+    );
+    this.mpSubEl = document.createElement('div');
+    this.mpSubEl.className = 'dnw-mp-hud-sub';
+    this.mpBannerEl.append(mpTopLine, this.mpSubEl);
+
     bottomRow.append(minimapDock, centerDock);
-    this.wrapperEl.append(topRow, bottomRow, this.touchControlsEl);
+    this.wrapperEl.append(topRow, this.mpBannerEl, bottomRow, this.touchControlsEl);
     this.root.appendChild(this.wrapperEl);
 
     // Reset touch axis safely if window loses focus
@@ -686,5 +743,29 @@ export class HudController {
       this.lastTouchVisible = showTouch;
       this.touchControlsEl.hidden = !showTouch;
     }
+  }
+
+  updateMultiplayerBanner(data: HudMultiplayerBannerData | null): void {
+    if (!data) {
+      if (this.lastMpKey !== '') {
+        this.lastMpKey = '';
+        this.mpBannerEl.hidden = true;
+      }
+      return;
+    }
+    const key = `${data.roomCode}|${data.modeLabel}|${data.timerText}|${data.roleBadge}|${data.roleTone}|${data.scoreText}|${data.subText}`;
+    if (key === this.lastMpKey) return;
+    this.lastMpKey = key;
+
+    this.mpBannerEl.hidden = false;
+    this.mpBannerEl.dataset.tone = data.roleTone;
+    this.mpCodeEl.textContent = `ROOM ${data.roomCode}`;
+    this.mpModeEl.textContent = data.modeLabel;
+    this.mpTimerEl.textContent = data.timerText;
+    this.mpTimerEl.hidden = !data.timerText;
+    this.mpRoleEl.textContent = data.roleBadge;
+    this.mpScoreEl.textContent = data.scoreText;
+    this.mpSubEl.textContent = data.subText;
+    this.mpSubEl.hidden = !data.subText;
   }
 }

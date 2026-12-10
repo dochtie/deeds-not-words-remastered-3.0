@@ -335,6 +335,49 @@ export class MinimapRenderer {
       ctx.restore();
     }
 
+    // 8b. Multiplayer Objective Beacons (Grand March / District Blitz)
+    if (data.mpObjectives && data.mpObjectives.length > 0) {
+      const mpPulse = 1 + 0.18 * Math.sin(this.pulseTime * 3.2);
+      for (let i = 0; i < data.mpObjectives.length; i += 1) {
+        const obj = data.mpObjectives[i];
+        ctx.save();
+        ctx.translate(obj.x, obj.z);
+        ctx.fillStyle = WAYPOINT_GLOW[obj.color];
+        ctx.beginPath();
+        ctx.arc(0, 0, 7.5 * mpPulse * invScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = WAYPOINT_COLORS[obj.color];
+        ctx.strokeStyle = '#FAF8F2';
+        ctx.lineWidth = 1.4 * invScale;
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.2 * invScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 8c. Multiplayer Remote Classmates (purple/green dots or flashing Bobby dots)
+    if (data.remotePlayers && data.remotePlayers.length > 0) {
+      for (let i = 0; i < data.remotePlayers.length; i += 1) {
+        const rp = data.remotePlayers[i];
+        ctx.save();
+        ctx.translate(rp.x, rp.z);
+        ctx.fillStyle = rp.isBobby
+          ? alertFlash
+            ? '#e53935'
+            : '#122954'
+          : '#8E24AA';
+        ctx.strokeStyle = rp.isBobby ? '#ffeb3b' : '#FAF8F2';
+        ctx.lineWidth = 1.5 * invScale;
+        ctx.beginPath();
+        ctx.arc(0, 0, (rp.isBobby ? 4.4 : 3.8) * invScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     ctx.restore(); // End world-space transform
 
     // 9. GPS Waypoint (in screen-space relative to center, with edge chevron if off-radar)

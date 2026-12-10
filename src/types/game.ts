@@ -36,7 +36,9 @@ export type ScreenMode =
   | 'quiz'
   | 'postcard'
   | 'reason'
-  | 'certificate';
+  | 'certificate'
+  | 'multiplayer_lobby'
+  | 'host_whiteboard';
 
 export type SashColor =
   | 'wspu_tricolour'
@@ -275,6 +277,13 @@ export interface MinimapNpcBlip {
   alerted: boolean;
 }
 
+export interface MinimapRemotePlayerBlip {
+  x: number;
+  z: number;
+  name: string;
+  isBobby: boolean;
+}
+
 export interface MinimapFrameData {
   playerX: number;
   playerZ: number;
@@ -284,6 +293,8 @@ export interface MinimapFrameData {
   vehicles: readonly VehicleSnapshot[];
   npcs: readonly MinimapNpcBlip[];
   uncollectedPostcards: readonly PostcardDef[];
+  remotePlayers?: readonly MinimapRemotePlayerBlip[];
+  mpObjectives?: readonly { x: number; z: number; color: 'green' | 'purple' | 'gold' }[];
 }
 
 export interface TelemetrySnapshot {

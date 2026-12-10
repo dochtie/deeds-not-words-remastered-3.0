@@ -9,7 +9,7 @@ import {
   resolveCircleAABB,
 } from '../cityData';
 import { CHAR_PIVOTS, CharacterCrowd } from './storybookCharacter';
-import { playerLook } from './characterLooks';
+import { constableLook, playerLook } from './characterLooks';
 
 const PLAYER_RADIUS = 0.55;
 const WALK_SPEED = 7.0;
@@ -113,6 +113,12 @@ export class PlayerController {
   private waveTimer = 0;
   private waveKind: 'megaphone' | 'placard' = 'placard';
 
+  // Classroom Multiplayer: Infection Tag disguise, speed boosts and carried placards
+  private lastCustomization: PlayerCustomization;
+  private bobbyDisguise = false;
+  private speedMultiplier = 1;
+  private carryPlacard = false;
+
   // Chase camera state (zero per-frame allocations)
   private camYaw: number;
   private camPitch = CAM_FOOT_PITCH;
@@ -188,13 +194,47 @@ export class PlayerController {
     this.placardProp.visible = false;
     this.rightArmPivot.add(this.placardProp);
 
+    this.lastCustomization = { ...customization };
     this.applyCustomization(customization);
     this.syncMeshTransform();
   }
 
   applyCustomization(customization: PlayerCustomization): void {
+    this.lastCustomization = { ...customization };
+    if (this.bobbyDisguise) return;
     this.avatar.setLook(0, playerLook(customization));
     this.renderAvatar();
+  }
+
+  getHorizontalSpeed(): number {
+    return Math.hypot(this.velX, this.velZ);
+  }
+
+  /** Multiplayer speed boosts and slows (clamped to 0.5x–1.8x). */
+  setSpeedMultiplier(mult: number): void {
+    this.speedMultiplier = clamp(mult, 0.5, 1.8);
+  }
+
+  /** Holds the placard up while carrying it (multiplayer mini-games). */
+  setCarryPlacard(active: boolean): void {
+    this.carryPlacard = active;
+    if (active) {
+      this.placardProp.visible = true;
+    } else if (this.waveTimer <= 0) {
+      this.placardProp.visible = false;
+    }
+  }
+
+  /** Infection Tag: dresses the player as a storybook constable (a Bobby). */
+  setBobbyDisguise(active: boolean): void {
+    if (this.bobbyDisguise === active) return;
+    this.bobbyDisguise = active;
+    if (active) {
+      this.avatar.setLook(0, constableLook(() => 0.5));
+      this.renderAvatar();
+    } else {
+      this.applyCustomization(this.lastCustomization);
+    }
   }
 
   /** Feeds the pivot angles to the character mesh. */
@@ -289,7 +329,7 @@ export class PlayerController {
       this.waveTimer = Math.max(0, this.waveTimer - safeDt);
       if (this.waveTimer === 0) {
         this.megaphoneProp.visible = false;
-        this.placardProp.visible = false;
+        this.placardProp.visible = this.carryPlacard;
       }
     }
 
@@ -380,7 +420,9 @@ export class PlayerController {
       }
 
       // In god mode Shift means "descend", so flying has one fast speed
-      const topSpeed = this.godMode ? FLY_SPEED : input.sprint ? SPRINT_SPEED : WALK_SPEED;
+      const topSpeed = this.godMode
+        ? FLY_SPEED
+        : (input.sprint ? SPRINT_SPEED : WALK_SPEED) * this.speedMultiplier;
       const targetVx = wishX * topSpeed;
       const targetVz = wishZ * topSpeed;
       const blendRate = wishMag > 0.05 ? ACCEL_RATE : DECEL_RATE;
@@ -500,6 +542,10 @@ export class PlayerController {
         this.rightArmPivot.rotation.x = -2.45 + waveSwing;
         this.rightArmPivot.rotation.z = -0.25 + waveSwing * 0.5;
       }
+    } else if (this.carryPlacard && !followTarget) {
+      this.placardProp.visible = true;
+      this.rightArmPivot.rotation.x = -2.25;
+      this.rightArmPivot.rotation.z = -0.16;
     }
 
     this.syncMeshTransform();
@@ -609,7 +655,7 @@ export class PlayerController {
       this.waveTimer = Math.max(0, this.waveTimer - safeDt);
       if (this.waveTimer === 0) {
         this.megaphoneProp.visible = false;
-        this.placardProp.visible = false;
+        this.placardProp.visible = this.carryPlacard;
       }
     }
 
