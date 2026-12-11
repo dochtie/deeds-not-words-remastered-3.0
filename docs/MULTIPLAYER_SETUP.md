@@ -11,7 +11,7 @@
 ---
 
 ## 2. Go Live for 30 School Chromebooks (built in — nothing to paste)
-Open the game at **https://beta.mrwilliams.co.uk/**, click **Classroom Multiplayer**, enter the **Teacher Password**, then **Open Host Whiteboard**. Pupils open the same address and type the 4-letter Room Code (or click the **Copy Join Link** you share in Google Classroom). They need no password.
+Open the game at **https://deeds.mrwilliams.co.uk/**, click **Classroom Multiplayer**, enter the **Teacher Password**, then **Open Host Whiteboard**. Pupils open the same address and type the 4-letter Room Code (or click the **Copy Join Link** you share in Google Classroom). They need no password.
 
 The live server is built in. It runs over standard `wss://` on port 443, which passes virtually all UK school Wi-Fi filters.
 
@@ -25,10 +25,10 @@ The live server is built in. It runs over standard `wss://` on port 443, which p
 
 | Piece | Where it runs | How it updates |
 |---|---|---|
-| The game | Cloudflare Pages project `deeds-not-words-3` (beta.mrwilliams.co.uk) | Automatically on every push to `main`. Other branches get preview links. |
-| Multiplayer relay | Cloudflare Worker `dnw-multiplayer` (`worker/wrangler.jsonc`), routed at `beta.mrwilliams.co.uk/ws`, one Durable Object for all the class games | Automatically, by the same Pages build (`scripts/cloudflare-pages-build.sh`), so it always matches the game. |
+| The game | Cloudflare Pages project `deeds-not-words-3` (deeds.mrwilliams.co.uk) | Automatically on every push to `main`. Other branches get preview links. |
+| Multiplayer relay | Cloudflare Worker `dnw-multiplayer` (`worker/wrangler.jsonc`), routed at `deeds.mrwilliams.co.uk/ws`, one Durable Object for all the class games | Automatically, by the same Pages build (`scripts/cloudflare-pages-build.sh`), so it always matches the game. |
 
-Production builds get the relay address from `.env.production` (`VITE_MP_SERVER_URL=wss://beta.mrwilliams.co.uk`), so the game and every preview link connect to it without anyone pasting anything.
+Production builds get the relay address from `.env.production` (`VITE_MP_SERVER_URL=wss://deeds.mrwilliams.co.uk`), so the game and every preview link connect to it without anyone pasting anything.
 
 **Changing the teacher password:** Cloudflare dashboard → Workers & Pages → `dnw-multiplayer` → Settings → Variables and Secrets → `HOST_PASSWORD`, or `npx wrangler secret put HOST_PASSWORD -c worker/wrangler.jsonc`. It takes effect straight away.
 

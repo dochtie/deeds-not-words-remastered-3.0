@@ -1,6 +1,6 @@
 // Classroom multiplayer relay for Deeds Not Words 3.0.
 //
-// beta.mrwilliams.co.uk is served by the Cloudflare Pages project "deeds-not-words-3",
+// deeds.mrwilliams.co.uk is served by the Cloudflare Pages project "deeds-not-words-3",
 // which builds this repo on every push to main. This Worker sits on the same hostname
 // at /ws (one Durable Object per room code), so the game's lobby connects to its own
 // address automatically: nobody has to paste a Worker URL.
@@ -21,8 +21,8 @@
   "compatibility_date": "2025-09-01",
   "workers_dev": true,
   "routes": [
-    { "pattern": "beta.mrwilliams.co.uk/ws*", "zone_name": "mrwilliams.co.uk" },
-    { "pattern": "beta.mrwilliams.co.uk/health", "zone_name": "mrwilliams.co.uk" }
+    { "pattern": "deeds.mrwilliams.co.uk/ws*", "zone_name": "mrwilliams.co.uk" },
+    { "pattern": "deeds.mrwilliams.co.uk/health", "zone_name": "mrwilliams.co.uk" }
   ],
   "durable_objects": {
     "bindings": [{ "name": "CLASSROOM_ROOMS", "class_name": "ClassroomRoomDO" }]

@@ -218,7 +218,7 @@ export class MultiplayerLobbyModal {
       'dnw-mp-server-hint',
       getDefaultServerUrl()
         ? 'Live Class Server is built in: pupils just enter the Room Code. Only change this address if you run your own relay.'
-        : 'No live server is set for this copy of the game. Open it from beta.mrwilliams.co.uk, or use Local Practice mode to try Host Whiteboard + Bots right now!',
+        : 'No live server is set for this copy of the game. Open it from deeds.mrwilliams.co.uk, or use Local Practice mode to try Host Whiteboard + Bots right now!',
     );
     serverRow.append(serverInput, serverHint);
 
