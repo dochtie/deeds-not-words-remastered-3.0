@@ -319,6 +319,7 @@ export class MultiplayerClient {
     trick: MpBikeTrick | null = null,
     trickAmount = 0,
     force = false,
+    hiding = false,
   ): void {
     if (!this.connected || this.isHostFlag) return;
     if (!force && nowMs - this.lastStateSendMs < 80) return; // ~12.5 Hz
@@ -333,6 +334,7 @@ export class MultiplayerClient {
       district,
       trick,
       trickAmount,
+      hiding,
     });
   }
 

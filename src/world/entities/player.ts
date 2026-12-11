@@ -116,6 +116,8 @@ export class PlayerController {
   // Classroom Multiplayer: Infection Tag disguise, speed boosts and carried placards
   private lastCustomization: PlayerCustomization;
   private bobbyDisguise = false;
+  /** Hide and Seek: crouch while Shift is held. The pose only shows when standing still. */
+  private tuckRequested = false;
   private speedMultiplier = 1;
   private carryPlacard = false;
   private rideHop = 0;
@@ -224,6 +226,11 @@ export class PlayerController {
     } else if (this.waveTimer <= 0) {
       this.placardProp.visible = false;
     }
+  }
+
+  /** Hide and Seek: ask for the tucked pose. Movement still decides whether it shows. */
+  setTuckPose(active: boolean): void {
+    this.tuckRequested = active;
   }
 
   /** Infection Tag: dresses the player as a storybook constable (a Bobby). */
@@ -560,6 +567,25 @@ export class PlayerController {
       this.placardProp.visible = true;
       this.rightArmPivot.rotation.x = -2.25;
       this.rightArmPivot.rotation.z = -0.16;
+    }
+
+    if (
+      !followTarget &&
+      this.tuckRequested &&
+      !this.godMode &&
+      !isMoving &&
+      this.flyHeight <= 0.3 &&
+      this.jumpHeight <= 0.05
+    ) {
+      this.bodyGroup.position.y = -0.38;
+      this.bodyGroup.rotation.x = 0.62;
+      this.leftLegPivot.rotation.x = 1.15;
+      this.rightLegPivot.rotation.x = 1.2;
+      this.leftArmPivot.rotation.x = 0.4;
+      if (this.waveTimer <= 0 && !this.carryPlacard) {
+        this.rightArmPivot.rotation.x = 0.4;
+        this.rightArmPivot.rotation.z = 0.15;
+      }
     }
 
     this.syncMeshTransform();

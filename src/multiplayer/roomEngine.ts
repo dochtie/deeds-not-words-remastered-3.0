@@ -18,6 +18,7 @@ import {
   CHANT_SLOGANS,
   DEFAULT_ROOM_SETTINGS,
   GRAND_MARCH_CHECKPOINTS,
+  HIDE_AND_SEEK_RULES,
   MODE_LABELS,
   SOAPBOX_STAGES,
   isBikeTrick,
@@ -25,6 +26,7 @@ import {
   type MpBikeTrick,
   type MpBikeTricksState,
   type MpBlitzNode,
+  type MpHideAndSeekState,
   type MpFeedEvent,
   type MpGameMode,
   type MpGrandMarchState,
@@ -51,6 +53,8 @@ const SOAPBOX_RADIUS_M = 18.0;
 const SOAPBOX_STAGE_DURATION_SEC = 30.0;
 const TURF_CAPTURE_THRESHOLD = 50;
 const COUNTDOWN_DURATION_SEC = 4.0;
+/** A little longer than the other rounds, so hiders can tuck before the search begins. */
+const HIDE_COUNTDOWN_SEC = 6.0;
 const CHANT_COOLDOWN_MS = 900;
 const DEED_COOLDOWN_MS = 1200;
 const BLITZ_ACTIVE_NODES = 4;
@@ -179,6 +183,7 @@ export class ClassroomRoomEngine {
   private stopThePress: MpStopThePressState | null = null;
   private soapbox: MpSoapboxState | null = null;
   private bikeTricks: MpBikeTricksState | null = null;
+  private hideAndSeek: MpHideAndSeekState | null = null;
   private readonly lastTrickAt = new Map<string, number>();
   private readonly trickPoseUntil = new Map<string, number>();
   private soapboxStageIdx = 0;
@@ -247,7 +252,10 @@ export class ClassroomRoomEngine {
 
     const spawn = this.pickSpawnForNewPlayer();
     const role: MpPlayerRole =
-      this.mode === 'infection_tag' && this.phase === 'active' ? 'bobby' : 'campaigner';
+      (this.mode === 'infection_tag' && this.phase === 'active') ||
+      (this.mode === 'hide_and_seek' && (this.phase === 'countdown' || this.phase === 'active'))
+        ? 'bobby'
+        : 'campaigner';
     const team: MpTurfTeam | null =
       this.mode === 'turf_war' ? this.pickBalancedTeam() : null;
 
@@ -265,6 +273,8 @@ export class ClassroomRoomEngine {
       vehicleKind: null,
       trick: null,
       trickAmount: 0,
+      hiding: false,
+      found: false,
       district: getDistrictAt(spawn.x, spawn.z),
       isBot: false,
       score: 0,
@@ -276,12 +286,15 @@ export class ClassroomRoomEngine {
     };
 
     this.players.set(id, player);
+    const joiningSearch = role === 'bobby' && this.mode === 'hide_and_seek';
     this.pushFeed(
-      role === 'bobby'
-        ? `${safeName} joined mid-round as a patrolling Bobby!`
-        : team
-          ? `${safeName} joined Team ${team === 'suffragist' ? 'Suffragist 🔴' : 'Suffragette 🟣'}!`
-          : `${safeName} joined the classroom city!`,
+      joiningSearch
+        ? `${safeName} joined the search party!`
+        : role === 'bobby'
+          ? `${safeName} joined mid-round as a patrolling Bobby!`
+          : team
+            ? `${safeName} joined Team ${team === 'suffragist' ? 'Suffragist 🔴' : 'Suffragette 🟣'}!`
+            : `${safeName} joined the classroom city!`,
       role === 'bobby' ? 'tag' : 'info',
     );
 
@@ -291,7 +304,9 @@ export class ClassroomRoomEngine {
       x: spawn.x,
       z: spawn.z,
       heading: Math.PI,
-      reason: `Welcome to room ${this.roomCode}!`,
+      reason: joiningSearch
+        ? 'You are a SEEKER! Walk right up to a tucked classmate to find them.'
+        : `Welcome to room ${this.roomCode}!`,
     });
 
     return {
@@ -341,6 +356,7 @@ export class ClassroomRoomEngine {
       district: DistrictId;
       trick?: MpBikeTrick | null;
       trickAmount?: number;
+      hiding?: boolean;
     },
   ): void {
     const p = this.players.get(id);
@@ -369,6 +385,14 @@ export class ClassroomRoomEngine {
       p.trick = null;
       p.trickAmount = 0;
     }
+    const mayTuck =
+      this.mode === 'hide_and_seek' &&
+      (this.phase === 'countdown' || this.phase === 'active') &&
+      p.role === 'campaigner' &&
+      !p.found &&
+      patch.hiding === true &&
+      p.speed <= HIDE_AND_SEEK_RULES.tuckMaxSpeed;
+    p.hiding = mayTuck;
   }
 
   customizePlayer(
@@ -416,6 +440,8 @@ export class ClassroomRoomEngine {
         vehicleKind: null,
         trick: null,
         trickAmount: 0,
+        hiding: false,
+        found: false,
         district: getDistrictAt(spawn.x, spawn.z),
         isBot: true,
         score: 0,
@@ -499,6 +525,7 @@ export class ClassroomRoomEngine {
     this.soapbox = null;
     this.soapboxPoliceAnnounced = false;
     this.bikeTricks = null;
+    this.hideAndSeek = null;
     this.lastTrickAt.clear();
     this.trickPoseUntil.clear();
     this.districtScores = emptyDistrictScores();
@@ -514,6 +541,8 @@ export class ClassroomRoomEngine {
       p.chantText = '';
       p.trick = null;
       p.trickAmount = 0;
+      p.hiding = false;
+      p.found = false;
     }
 
     if (mode === 'free_roam') {
@@ -561,6 +590,11 @@ export class ClassroomRoomEngine {
 
     if (mode === 'bike_tricks') {
       this.setupBikeTricks(runners);
+      return;
+    }
+
+    if (mode === 'hide_and_seek') {
+      this.setupHideAndSeek(runners);
     }
   }
 
@@ -762,7 +796,9 @@ export class ClassroomRoomEngine {
                     ? 'KING OF THE SOAPBOX! Hold the glowing stage and chant [Space] for bonus points!'
                     : this.mode === 'bike_tricks'
                       ? 'BIKE TRICKS! Hold [Shift] to wheelie, [C] for a 360, [Q] stoppie, [E] hop!'
-                      : 'BLITZ STARTED! Race to the glowing rally beacons across all 6 districts!';
+                      : this.mode === 'hide_and_seek'
+                        ? 'SEEK! Walk right up to a classmate. Tucked hiders are much harder to find!'
+                        : 'BLITZ STARTED! Race to the glowing rally beacons across all 6 districts!';
         this.onEffect('all', {
           type: 'toast',
           text: startToast,
@@ -788,6 +824,8 @@ export class ClassroomRoomEngine {
       this.tickKingOfSoapbox(safeDt);
     } else if (this.mode === 'bike_tricks') {
       this.tickBikeTricks(safeDt);
+    } else if (this.mode === 'hide_and_seek') {
+      this.tickHideAndSeek(safeDt);
     }
   }
 
@@ -814,6 +852,7 @@ export class ClassroomRoomEngine {
       stopThePress: this.stopThePress ? { ...this.stopThePress } : null,
       soapbox: this.soapbox ? { ...this.soapbox } : null,
       bikeTricks: this.bikeTricks ? { ...this.bikeTricks } : null,
+      hideAndSeek: this.hideAndSeek ? { ...this.hideAndSeek } : null,
       districtScores: { ...this.districtScores },
       feed: this.feed.map((f) => ({ ...f })),
       summary: this.summary
@@ -1671,17 +1710,228 @@ export class ClassroomRoomEngine {
     }
   }
 
+  private setupHideAndSeek(runners: MpPlayerState[]): void {
+    this.phase = 'countdown';
+    this.countdownSec = HIDE_COUNTDOWN_SEC;
+    this.remainingSec = this.settings.roundDurationSec;
+    this.settings.vehiclePolicy = 'foot_only';
+    this.hideAndSeek = {
+      hidersLeft: 0,
+      hidersFound: 0,
+      seekerCount: 0,
+      hiderScore: 0,
+      seekerScore: 0,
+      leaderId: null,
+      leaderName: null,
+    };
+
+    const desired =
+      this.settings.startingBobbies <= 0
+        ? Math.max(1, Math.round(runners.length * 0.2))
+        : this.settings.startingBobbies;
+    // A lone pupil hides. With a class, keep at least one hider.
+    const seekerCount = runners.length <= 1 ? 0 : Math.min(desired, runners.length - 1);
+    const shuffled = [...runners].sort(() => Math.random() - 0.5);
+    const chosenSeekers = new Set<string>();
+    for (let i = 0; i < seekerCount; i += 1) {
+      chosenSeekers.add(shuffled[i].id);
+    }
+
+    let seekerIdx = 0;
+    let hiderIdx = 0;
+    for (const p of runners) {
+      p.vehicleKind = null;
+      p.hiding = false;
+      p.found = false;
+      if (chosenSeekers.has(p.id)) {
+        p.role = 'bobby';
+        const sp = BOBBY_START_SPAWNS[seekerIdx % BOBBY_START_SPAWNS.length];
+        seekerIdx += 1;
+        const safe = findNearestSafePoint(sp.x + (seekerIdx * 2 - 2), sp.z, 0.8, 0);
+        p.x = safe.x;
+        p.z = safe.z;
+        p.district = getDistrictAt(p.x, p.z);
+        if (!p.isBot) {
+          this.onEffect(p.id, {
+            type: 'teleport',
+            x: p.x,
+            z: p.z,
+            heading: Math.PI,
+            reason: 'You are a SEEKER! Wait for the countdown, then walk right up to find the hiders.',
+          });
+        }
+      } else {
+        p.role = 'campaigner';
+        const sp = CAMPAIGNER_SCATTER_SPAWNS[hiderIdx % CAMPAIGNER_SCATTER_SPAWNS.length];
+        hiderIdx += 1;
+        const angle = (hiderIdx * 1.1) % (Math.PI * 2);
+        const safe = findNearestSafePoint(sp.x + Math.cos(angle) * 4, sp.z + Math.sin(angle) * 4, 0.8, 0);
+        p.x = safe.x;
+        p.z = safe.z;
+        p.district = getDistrictAt(p.x, p.z);
+        if (!p.isBot) {
+          this.onEffect(p.id, {
+            type: 'teleport',
+            x: p.x,
+            z: p.z,
+            heading: 0,
+            reason: 'You are a HIDER! Hold Shift and stand still to tuck away before the search begins.',
+          });
+        }
+      }
+      const mem = this.botMemory.get(p.id);
+      if (mem) {
+        mem.targetX = p.x;
+        mem.targetZ = p.z;
+        mem.retargetTimer = p.role === 'bobby' ? 0.4 : 8;
+      }
+    }
+
+    this.refreshHideAndSeekBoard();
+    const seekerNames = runners
+      .filter((r) => r.role === 'bobby')
+      .map((r) => r.name)
+      .join(', ');
+    this.pushFeed(
+      seekerNames
+        ? `Hide and Seek! Search party: ${seekerNames}. Hiders, tuck in!`
+        : 'Hide and Seek! Tuck in and stay still until the bell.',
+      'march',
+    );
+    this.onEffect('all', {
+      type: 'toast',
+      text: 'HIDE AND SEEK! Hiders, hold Shift and stand still. Seekers, the search begins when the countdown ends.',
+      tone: 'support',
+    });
+  }
+
+  private tickHideAndSeek(dt: number): void {
+    this.remainingSec = Math.max(0, this.remainingSec - dt);
+    const runners = this.getRunners();
+    const seekers = runners.filter((p) => p.role === 'bobby');
+    const rules = HIDE_AND_SEEK_RULES;
+
+    for (const hider of runners) {
+      if (hider.role !== 'campaigner' || hider.found) continue;
+      hider.survivedSec += dt;
+      hider.score = Math.round(hider.survivedSec * rules.hiderPointsPerSec);
+    }
+
+    for (const seeker of seekers) {
+      for (const hider of runners) {
+        if (hider.role !== 'campaigner' || hider.found) continue;
+        const tucked = hider.hiding && hider.speed <= rules.tuckMaxSpeed;
+        const radius = tucked ? rules.tuckedSpotRadiusM : rules.openSpotRadiusM;
+        if (dist2D(seeker.x, seeker.z, hider.x, hider.z) > radius) continue;
+
+        hider.found = true;
+        hider.hiding = false;
+        hider.chantText = 'FOUND!';
+        hider.lastChantAt = this.nowMs;
+        seeker.tags += 1;
+        seeker.score += rules.pointsPerFind;
+        const distName = DISTRICT_SHORT_NAMES[hider.district] ?? 'the city';
+        this.pushFeed(`🔍 ${seeker.name} found ${hider.name} in ${distName}!`, 'score');
+        this.onEffect('all', { type: 'sfx', sfx: 'crowd_cheer' });
+        if (!hider.isBot) {
+          this.onEffect(hider.id, {
+            type: 'toast',
+            text: `Found by ${seeker.name}! You are out — well tucked for ${Math.round(hider.survivedSec)}s.`,
+            tone: 'info',
+          });
+        }
+        if (!seeker.isBot) {
+          this.onEffect(seeker.id, {
+            type: 'toast',
+            text: `Found ${hider.name}! (+${rules.pointsPerFind} pts)`,
+            tone: 'support',
+          });
+        }
+      }
+    }
+
+    this.refreshHideAndSeekBoard();
+
+    const hidersLeft = runners.filter((p) => p.role === 'campaigner' && !p.found);
+    if (runners.length >= 2 && seekers.length > 0 && hidersLeft.length === 0 && runners.some((p) => p.found)) {
+      this.finishCurrentRound('SEEKERS WIN! Every hider was found!');
+      return;
+    }
+
+    if (this.remainingSec <= 0) {
+      const names = hidersLeft
+        .slice(0, 3)
+        .map((p) => p.name)
+        .join(', ');
+      const suffix = hidersLeft.length > 3 ? ` + ${hidersLeft.length - 3} more` : '';
+      this.finishCurrentRound(
+        hidersLeft.length > 0
+          ? `HIDERS WIN! Still tucked away: ${names}${suffix}`
+          : 'TIME UP! A fine secret meeting across Edwardian Edinburgh.',
+      );
+    }
+  }
+
+  private refreshHideAndSeekBoard(): void {
+    const board = this.hideAndSeek;
+    if (!board) return;
+    let hiderScore = 0;
+    let seekerScore = 0;
+    let hidersLeft = 0;
+    let hidersFound = 0;
+    let seekerCount = 0;
+    let leader: MpPlayerState | null = null;
+    for (const p of this.players.values()) {
+      if (!leader || p.score > leader.score) leader = p;
+      if (p.role === 'bobby') {
+        seekerCount += 1;
+        seekerScore += p.score;
+      } else {
+        hiderScore += p.score;
+        if (p.found) hidersFound += 1;
+        else hidersLeft += 1;
+      }
+    }
+    board.hiderScore = hiderScore;
+    board.seekerScore = seekerScore;
+    board.hidersLeft = hidersLeft;
+    board.hidersFound = hidersFound;
+    board.seekerCount = seekerCount;
+    if (leader && leader.score > 0) {
+      board.leaderId = leader.id;
+      board.leaderName = leader.name;
+    } else {
+      board.leaderId = null;
+      board.leaderName = null;
+    }
+  }
+
   private finishCurrentRound(headline: string): void {
     this.phase = 'finished';
     this.remainingSec = 0;
 
     const runners = this.getRunners();
+    if (this.mode === 'hide_and_seek') {
+      for (const p of runners) {
+        if (p.role === 'campaigner' && !p.found) {
+          p.score += HIDE_AND_SEEK_RULES.stillHiddenBonus;
+        }
+        p.hiding = false;
+      }
+      this.refreshHideAndSeekBoard();
+    }
+
     const sorted = [...runners].sort((a, b) => {
       if (this.mode === 'infection_tag') {
         // Surviving campaigners first, then by score
         const aSurv = a.role === 'campaigner' ? 1 : 0;
         const bSurv = b.role === 'campaigner' ? 1 : 0;
         if (aSurv !== bSurv) return bSurv - aSurv;
+      }
+      if (this.mode === 'hide_and_seek') {
+        const aHid = a.role === 'campaigner' && !a.found ? 1 : 0;
+        const bHid = b.role === 'campaigner' && !b.found ? 1 : 0;
+        if (aHid !== bHid) return bHid - aHid;
       }
       return b.score - a.score;
     });
@@ -1703,6 +1953,13 @@ export class ClassroomRoomEngine {
         statLabel = `On Stage ${Math.round(p.survivedSec)}s • ${p.score} pts`;
       } else if (this.mode === 'bike_tricks') {
         statLabel = `${p.tags} trick${p.tags === 1 ? '' : 's'} • ${p.score} pts`;
+      } else if (this.mode === 'hide_and_seek') {
+        statLabel =
+          p.role === 'bobby'
+            ? `${p.tags} found • ${p.score} pts`
+            : p.found
+              ? `Found after ${Math.round(p.survivedSec)}s • ${p.score} pts`
+              : `Still hidden ${Math.round(p.survivedSec)}s • ${p.score} pts`;
       }
       return {
         id: p.id,
@@ -1727,7 +1984,9 @@ export class ClassroomRoomEngine {
                 ? 'Moving Crowd Rally Championship'
                 : this.mode === 'bike_tricks'
                   ? 'Safety Bicycle Wheelies, 360s, Stoppies and Hops'
-                  : 'Six-District Suffrage Campaign Blitz';
+                  : this.mode === 'hide_and_seek'
+                    ? '1909 Secret Meeting — tuck away before the search party arrives'
+                    : 'Six-District Suffrage Campaign Blitz';
 
     this.summary = {
       mode: this.mode,
@@ -1890,6 +2149,71 @@ export class ClassroomRoomEngine {
           mem.targetX = stp.x;
           mem.targetZ = stp.z;
         }
+      } else if (this.mode === 'hide_and_seek' && (this.phase === 'active' || this.phase === 'countdown')) {
+        if (bot.found) {
+          speed = 4.2;
+          bot.hiding = false;
+          if (mem.retargetTimer <= 0) {
+            const pick =
+              CAMPAIGNER_SCATTER_SPAWNS[Math.floor(Math.random() * CAMPAIGNER_SCATTER_SPAWNS.length)];
+            mem.targetX = pick.x;
+            mem.targetZ = pick.z;
+            mem.retargetTimer = 6 + Math.random() * 4;
+          }
+        } else if (bot.role === 'bobby') {
+          speed = 8.6;
+          bot.hiding = false;
+          let best: MpPlayerState | null = null;
+          let bestD = Infinity;
+          for (const other of runners) {
+            if (other.role !== 'campaigner' || other.found) continue;
+            const d = dist2D(bot.x, bot.z, other.x, other.z);
+            const notice =
+              other.hiding && other.speed <= HIDE_AND_SEEK_RULES.tuckMaxSpeed ? 14 : 40;
+            if (d <= notice && d < bestD) {
+              bestD = d;
+              best = other;
+            }
+          }
+          if (best) {
+            mem.targetX = best.x;
+            mem.targetZ = best.z;
+          } else if (mem.retargetTimer <= 0 || dist2D(bot.x, bot.z, mem.targetX, mem.targetZ) < 8) {
+            const pick =
+              CAMPAIGNER_SCATTER_SPAWNS[Math.floor(Math.random() * CAMPAIGNER_SCATTER_SPAWNS.length)];
+            mem.targetX = pick.x + (Math.random() - 0.5) * 18;
+            mem.targetZ = pick.z + (Math.random() - 0.5) * 18;
+            mem.retargetTimer = 4 + Math.random() * 3;
+          }
+        } else {
+          let nearestSeeker: MpPlayerState | null = null;
+          let threatD = Infinity;
+          for (const other of runners) {
+            if (other.role !== 'bobby') continue;
+            const d = dist2D(bot.x, bot.z, other.x, other.z);
+            if (d < threatD) {
+              threatD = d;
+              nearestSeeker = other;
+            }
+          }
+          if (nearestSeeker && threatD < 12) {
+            speed = 8.0;
+            bot.hiding = false;
+            const dx = bot.x - nearestSeeker.x;
+            const dz = bot.z - nearestSeeker.z;
+            const len = Math.hypot(dx, dz) || 1;
+            mem.targetX = clamp(bot.x + (dx / len) * 36, -240, 240);
+            mem.targetZ = clamp(bot.z + (dz / len) * 36, -240, 240);
+            mem.retargetTimer = 1.4;
+          } else if (dist2D(bot.x, bot.z, mem.targetX, mem.targetZ) < 2.4) {
+            speed = 0;
+            mem.targetX = bot.x;
+            mem.targetZ = bot.z;
+          } else {
+            speed = 7.2;
+            bot.hiding = false;
+          }
+        }
       } else if (this.mode === 'bike_tricks' && this.phase === 'active') {
         speed = 8.6;
         bot.vehicleKind = 'bicycle';
@@ -1931,6 +2255,9 @@ export class ClassroomRoomEngine {
 
       if (this.phase === 'countdown') {
         bot.speed = 0;
+        if (this.mode === 'hide_and_seek' && bot.role === 'campaigner' && !bot.found) {
+          bot.hiding = true;
+        }
         continue;
       }
 
@@ -1965,6 +2292,15 @@ export class ClassroomRoomEngine {
         bot.district = getDistrictAt(bot.x, bot.z);
       } else {
         bot.speed = 0;
+      }
+
+      if (this.mode === 'hide_and_seek' && this.phase === 'active') {
+        const tuckedStill =
+          bot.role === 'campaigner' &&
+          !bot.found &&
+          bot.speed <= HIDE_AND_SEEK_RULES.tuckMaxSpeed &&
+          dist2D(bot.x, bot.z, mem.targetX, mem.targetZ) < 2.6;
+        bot.hiding = tuckedStill;
       }
 
       if (this.mode === 'bike_tricks' && this.phase === 'active' && bot.vehicleKind === 'bicycle') {

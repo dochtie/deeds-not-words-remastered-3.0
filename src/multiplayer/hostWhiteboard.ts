@@ -262,6 +262,7 @@ export class HostWhiteboardController {
       { id: 'stop_the_press', icon: '📰', tone: 'gold' },
       { id: 'king_of_soapbox', icon: '📣', tone: 'green' },
       { id: 'bike_tricks', icon: '🚲', tone: 'gold' },
+      { id: 'hide_and_seek', icon: '🙈', tone: 'purple' },
     ];
     for (const m of modes) {
       const btn = el(
@@ -474,6 +475,9 @@ export class HostWhiteboardController {
         this.countsPillEl.textContent = bt.leaderName
           ? `🚲 Leader: ${bt.leaderName}`
           : '🚲 Safety Bicycle Display';
+      } else if (snapshot.mode === 'hide_and_seek' && snapshot.hideAndSeek) {
+        const hs = snapshot.hideAndSeek;
+        this.countsPillEl.textContent = `🙈 ${hs.hidersLeft} hiding  •  ✓ ${hs.hidersFound} found  •  🔍 ${hs.seekerCount} seeking`;
       } else {
         this.countsPillEl.textContent = `${total} Pupil${total === 1 ? '' : 's'} in City`;
       }
@@ -565,6 +569,20 @@ export class HostWhiteboardController {
           `<span>Hops: <strong>${bt.hops}</strong></span>` +
           `</div>` +
           `<div class="dnw-host-march-meters">${bt.leaderName ? `Leader: ${bt.leaderName}` : 'Nobody has scored yet — ride and trick!'} • Shift wheelie, C 360, Q stoppie, E hop</div>`;
+      } else if (snapshot.mode === 'hide_and_seek' && snapshot.hideAndSeek) {
+        const hs = snapshot.hideAndSeek;
+        const total = Math.max(1, hs.hiderScore + hs.seekerScore);
+        const hiderPct = Math.round((hs.hiderScore / total) * 100);
+        this.marchPanelEl.hidden = false;
+        this.marchPanelEl.innerHTML =
+          `<h3 class="dnw-host-card-title">🙈 Hide and Seek: The Secret Meeting</h3>` +
+          `<div class="dnw-host-march-stats">` +
+          `<span>Hiders: <strong>${hs.hiderScore} pts</strong></span>` +
+          `<span>Seekers: <strong>${hs.seekerScore} pts</strong></span>` +
+          `<span>Still hiding: <strong>${hs.hidersLeft}</strong></span>` +
+          `</div>` +
+          `<div class="dnw-host-bar"><div class="dnw-host-bar-fill" style="width:${hiderPct}%"></div></div>` +
+          `<div class="dnw-host-march-meters">${hs.leaderName ? `Leader: ${hs.leaderName}` : 'Nobody has scored yet.'} • Hiders hold Shift still. Seekers win if everyone is found.</div>`;
       } else {
         this.marchPanelEl.hidden = true;
       }
@@ -592,21 +610,31 @@ export class HostWhiteboardController {
           );
           row.type = 'button';
           const icon =
-            p.role === 'bobby'
-              ? '👮'
-              : isCarrier
-                ? '📰'
-                : p.team === 'suffragist'
-                  ? '🔴'
-                  : p.team === 'suffragette'
-                    ? '🟣'
-                    : '🟣';
+            snapshot.mode === 'hide_and_seek' && p.role === 'bobby'
+              ? '🔍'
+              : snapshot.mode === 'hide_and_seek' && p.found
+                ? '✓'
+                : snapshot.mode === 'hide_and_seek' && p.hiding
+                  ? '🙈'
+                  : p.role === 'bobby'
+                    ? '👮'
+                    : isCarrier
+                      ? '📰'
+                      : p.team === 'suffragist'
+                        ? '🔴'
+                        : p.team === 'suffragette'
+                          ? '🟣'
+                          : '🟣';
           const badge = el('span', 'dnw-host-role-icon', icon);
           const nameSpan = el('span', 'dnw-host-roster-name', p.name);
           const statText =
-            snapshot.mode === 'infection_tag' && p.role === 'bobby'
-              ? `${p.tags} tag${p.tags === 1 ? '' : 's'} • ${p.score}`
-              : `${p.score} pts`;
+            snapshot.mode === 'hide_and_seek' && p.role === 'bobby'
+              ? `${p.tags} found • ${p.score}`
+              : snapshot.mode === 'hide_and_seek' && p.found
+                ? `Out • ${p.score}`
+                : snapshot.mode === 'infection_tag' && p.role === 'bobby'
+                  ? `${p.tags} tag${p.tags === 1 ? '' : 's'} • ${p.score}`
+                  : `${p.score} pts`;
           const scoreSpan = el('span', 'dnw-host-roster-score', statText);
           row.append(badge, nameSpan, scoreSpan);
           row.addEventListener('click', () => {
@@ -918,7 +946,11 @@ export class HostWhiteboardController {
 
       const sx = worldToScreenX(sm.x);
       const sy = worldToScreenY(sm.z);
-      const isBobby = p.role === 'bobby';
+      const hideMode = snap.mode === 'hide_and_seek';
+      const isBobby = p.role === 'bobby' && !hideMode;
+      const isSeeker = hideMode && p.role === 'bobby';
+      const isTucked = hideMode && p.hiding && !p.found;
+      const isFound = hideMode && Boolean(p.found);
       const isCarrier = pressCarrierId === p.id;
       const isSpotlight = this.spotlightId === p.id;
 
@@ -941,30 +973,42 @@ export class HostWhiteboardController {
         ctx.stroke();
       }
 
-      // Flashing Bobby alert halo
+      // Flashing Bobby alert halo (Infection Tag). Seekers get a steady gold ring instead.
       if (isBobby) {
         const flash = Math.sin(this.pulseTime * 9) > 0;
         ctx.fillStyle = flash ? 'rgba(229, 57, 53, 0.32)' : 'rgba(25, 118, 210, 0.32)';
         ctx.beginPath();
         ctx.arc(sx, sy, 13, 0, Math.PI * 2);
         ctx.fill();
+      } else if (isSeeker) {
+        ctx.strokeStyle = '#e6a823';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 13, 0, Math.PI * 2);
+        ctx.stroke();
       }
 
       // Main dot
       const dotColor = isBobby
         ? '#10244a'
-        : isCarrier
-          ? '#ffb300'
-          : p.team === 'suffragist'
-            ? '#c62828'
-            : p.team === 'suffragette'
-              ? '#7e22b8'
-              : (SASH_HEX[p.sashColor] ?? '#7e22b8');
+        : isSeeker
+          ? '#1b7a43'
+          : isFound
+            ? '#9e9e9e'
+            : isTucked
+              ? '#6a1b9a'
+              : isCarrier
+                ? '#ffb300'
+                : p.team === 'suffragist'
+                  ? '#c62828'
+                  : p.team === 'suffragette'
+                    ? '#7e22b8'
+                    : (SASH_HEX[p.sashColor] ?? '#7e22b8');
       ctx.fillStyle = dotColor;
-      ctx.strokeStyle = isBobby ? '#ff5252' : isCarrier ? '#fff59d' : '#faf8f2';
+      ctx.strokeStyle = isBobby ? '#ff5252' : isSeeker ? '#e6a823' : isCarrier ? '#fff59d' : '#faf8f2';
       ctx.lineWidth = isCarrier ? 3.2 : 2.5;
       ctx.beginPath();
-      ctx.arc(sx, sy, isBobby || isCarrier ? 9.5 : 8, 0, Math.PI * 2);
+      ctx.arc(sx, sy, isBobby || isCarrier || isSeeker ? 9.5 : isTucked ? 6.5 : 8, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
@@ -981,13 +1025,19 @@ export class HostWhiteboardController {
       // High-contrast name tag pill (nudged cleanly if overlapping another clustered pupil)
       const displayName = isBobby
         ? `👮 ${p.name}`
-        : isCarrier
-          ? `📰 ${p.name}`
-          : p.team === 'suffragist'
-            ? `🔴 ${p.name}`
-            : p.team === 'suffragette'
-              ? `🟣 ${p.name}`
-              : p.name;
+        : isSeeker
+          ? `🔍 ${p.name}`
+          : isFound
+            ? `✓ ${p.name}`
+            : isTucked
+              ? `🙈 ${p.name}`
+              : isCarrier
+                ? `📰 ${p.name}`
+                : p.team === 'suffragist'
+                  ? `🔴 ${p.name}`
+                  : p.team === 'suffragette'
+                    ? `🟣 ${p.name}`
+                    : p.name;
       ctx.font = 'bold 11px "Segoe UI", Arial, sans-serif';
       const labelW = ctx.measureText(displayName).width + 10;
       let ly = sy + 16;
@@ -1002,9 +1052,13 @@ export class HostWhiteboardController {
 
       ctx.fillStyle = isBobby
         ? 'rgba(16, 36, 74, 0.92)'
-        : isCarrier
-          ? 'rgba(148, 92, 6, 0.95)'
-          : 'rgba(20, 16, 25, 0.86)';
+        : isSeeker
+          ? 'rgba(14, 74, 42, 0.92)'
+          : isFound
+            ? 'rgba(70, 64, 72, 0.9)'
+            : isCarrier
+              ? 'rgba(148, 92, 6, 0.95)'
+              : 'rgba(20, 16, 25, 0.86)';
       ctx.beginPath();
       ctx.roundRect(sx - labelW * 0.5, ly - 7, labelW, 16, 5);
       ctx.fill();
@@ -1046,8 +1100,10 @@ export class HostWhiteboardController {
       return;
     }
     const target = this.latestSnapshot.players.find((p) => p.id === this.spotlightId);
+    const seekerLabel =
+      this.latestSnapshot?.mode === 'hide_and_seek' && target?.role === 'bobby';
     this.spectatorLabelEl.textContent = target
-      ? `Following: ${target.role === 'bobby' ? '👮 ' : ''}${target.name}`
+      ? `Following: ${seekerLabel ? '🔍 ' : target.role === 'bobby' ? '👮 ' : ''}${target.name}`
       : '🏙 3D City Overview';
   }
 

@@ -15,7 +15,8 @@ export type MpGameMode =
   | 'turf_war'
   | 'stop_the_press'
   | 'king_of_soapbox'
-  | 'bike_tricks';
+  | 'bike_tricks'
+  | 'hide_and_seek';
 
 export type MpBikeTrick = BikeTrickKind;
 
@@ -42,6 +43,28 @@ export const BIKE_TRICK_RULES: Readonly<
 export function isBikeTrick(kind: unknown): kind is MpBikeTrick {
   return kind === 'wheelie' || kind === 'spin' || kind === 'stoppie' || kind === 'hop';
 }
+
+/**
+ * Hide and Seek: The Secret Meeting.
+ * Hiders (campaigners) tuck away. Seekers (the search party) win by walking
+ * right up to every hider before the bell. A hider who holds still while
+ * tucked must be nearly bumped into. Walking in the open is much easier to find.
+ * Hiders still out when time runs out win the round.
+ */
+export const HIDE_AND_SEEK_RULES = {
+  /** How close a seeker must come when the hider is walking in the open. */
+  openSpotRadiusM: 4.6,
+  /** How close a seeker must come when the hider is tucked and nearly still. */
+  tuckedSpotRadiusM: 1.45,
+  /** At or below this speed, Shift counts as a tuck. Above it, the hider is in the open. */
+  tuckMaxSpeed: 1.2,
+  /** Points a hider earns for each second they stay unfound. */
+  hiderPointsPerSec: 3,
+  /** Points a seeker earns for each hider they find. */
+  pointsPerFind: 60,
+  /** Extra points for each hider still unfound when the bell rings. */
+  stillHiddenBonus: 25,
+} as const;
 
 export type MpPlayerRole = 'host' | 'campaigner' | 'bobby';
 
@@ -81,6 +104,10 @@ export interface MpPlayerState {
   trick: MpBikeTrick | null;
   /** 0..1 strength of `trick` (how high the wheelie, hop, or stoppie is). */
   trickAmount: number;
+  /** Hide and Seek: tucked behind a hoarding (Shift held, nearly still). Not used for scoring by itself. */
+  hiding: boolean;
+  /** Hide and Seek: a seeker has already found this hider. They are out for the rest of the round. */
+  found: boolean;
   district: DistrictId;
   isBot: boolean;
   score: number;
@@ -369,6 +396,16 @@ export interface MpBikeTricksState {
   leaderName: string | null;
 }
 
+export interface MpHideAndSeekState {
+  hidersLeft: number;
+  hidersFound: number;
+  seekerCount: number;
+  hiderScore: number;
+  seekerScore: number;
+  leaderId: string | null;
+  leaderName: string | null;
+}
+
 export interface MpSoapboxState {
   x: number;
   z: number;
@@ -398,6 +435,7 @@ export interface MpRoomSnapshot {
   stopThePress: MpStopThePressState | null;
   soapbox: MpSoapboxState | null;
   bikeTricks: MpBikeTricksState | null;
+  hideAndSeek: MpHideAndSeekState | null;
   districtScores: Record<DistrictId, number>;
   feed: MpFeedEvent[];
   summary: MpRoundSummary | null;
@@ -444,6 +482,11 @@ export const MODE_LABELS: Readonly<Record<MpGameMode, { title: string; short: st
     short: 'Bike Tricks',
     desc: 'Borrow a Safety Bicycle. Hold [Shift] to wheelie, [C] for a 360, [Q] for a stoppie, and [E] to hop. Highest score when time runs out wins!',
   },
+  hide_and_seek: {
+    title: 'Hide and Seek: The Secret Meeting',
+    short: 'Hide & Seek',
+    desc: 'Hiders hold [Shift] and stand still to tuck away. Seekers walk right up to find them. Seekers win if everyone is found; hiders win if anyone is still tucked when the bell rings!',
+  },
 };
 
 export const CHANT_SLOGANS: readonly string[] = [
@@ -480,6 +523,8 @@ export type ClientMessage =
       district: DistrictId;
       trick?: MpBikeTrick | null;
       trickAmount?: number;
+      /** Hide and Seek: pupil is holding Shift and standing nearly still. */
+      hiding?: boolean;
     }
   | {
       type: 'trick';

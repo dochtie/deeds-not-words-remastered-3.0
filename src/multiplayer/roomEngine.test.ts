@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ClassroomRoomEngine } from './roomEngine';
 import {
   GRAND_MARCH_CHECKPOINTS,
+  HIDE_AND_SEEK_RULES,
   generateRoomCode,
   normalizeRoomCode,
   sanitizePlayerName,
@@ -410,5 +411,230 @@ describe('ClassroomRoomEngine', () => {
     expect(finished.phase).toBe('finished');
     expect(finished.summary?.podium[0]?.name).toBe('Maisie');
     expect(finished.summary?.podium[0]?.statLabel).toContain('4 tricks');
+  });
+
+  function activateRound(engine: ClassroomRoomEngine): void {
+    for (let i = 0; i < 80; i += 1) {
+      engine.tick(0.1, 1000 + i * 100);
+      if (engine.getSnapshot().phase === 'active') return;
+    }
+    throw new Error('round did not become active');
+  }
+
+  it('runs Hide and Seek: tucked hiders are harder to find, and the side still hidden wins', () => {
+    const { engine, hostId } = setupRoom();
+    const hider = engine.joinPlayer({
+      name: 'Maisie',
+      isHost: false,
+      outfitStyle: 'blouse_boater',
+      sashColor: 'wspu_tricolour',
+    });
+    const seeker = engine.joinPlayer({
+      name: 'Callum',
+      isHost: false,
+      outfitStyle: 'tweed_cap',
+      sashColor: 'gude_cause_gold',
+    });
+
+    engine.startMode(hostId, 'hide_and_seek', { roundDurationSec: 60, startingBobbies: 1 });
+    const started = engine.getSnapshot();
+    expect(started.phase).toBe('countdown');
+    expect(started.settings.vehiclePolicy).toBe('foot_only');
+    expect(started.hideAndSeek).toMatchObject({ hidersLeft: 1, seekerCount: 1, hidersFound: 0 });
+    const roles = new Map(started.players.map((p) => [p.id, p.role]));
+    expect(roles.get(hider.playerId) === 'bobby' || roles.get(seeker.playerId) === 'bobby').toBe(true);
+    expect(roles.get(hider.playerId) === 'campaigner' || roles.get(seeker.playerId) === 'campaigner').toBe(
+      true,
+    );
+
+    const hiderId = roles.get(hider.playerId) === 'campaigner' ? hider.playerId : seeker.playerId;
+    const seekerId = hiderId === hider.playerId ? seeker.playerId : hider.playerId;
+
+    activateRound(engine);
+    expect(engine.getSnapshot().phase).toBe('active');
+
+    engine.updatePlayerState(hiderId, {
+      x: 20,
+      z: 20,
+      heading: 0,
+      speed: 4,
+      vehicleKind: null,
+      district: 'princes_parade',
+      hiding: true,
+    });
+    engine.updatePlayerState(seekerId, {
+      x: 24,
+      z: 20,
+      heading: 0,
+      speed: 2,
+      vehicleKind: null,
+      district: 'princes_parade',
+    });
+    engine.tick(0.1, 9000);
+    expect(engine.getPlayer(hiderId)?.found).toBe(true);
+    expect(engine.getPlayer(hiderId)?.hiding).toBe(false);
+    expect(engine.getPlayer(seekerId)?.score).toBe(HIDE_AND_SEEK_RULES.pointsPerFind);
+    expect(engine.getPlayer(seekerId)?.tags).toBe(1);
+    expect(engine.getSnapshot().phase).toBe('finished');
+    expect(engine.getSnapshot().summary?.headline).toContain('SEEKERS WIN');
+    expect(engine.getSnapshot().summary?.podium[0]?.statLabel).toContain('1 found');
+  });
+
+  it('keeps a tucked, still hider hidden until a seeker is right beside them', () => {
+    const { engine, hostId } = setupRoom();
+    engine.joinPlayer({
+      name: 'Freya',
+      isHost: false,
+      outfitStyle: 'coat_hat',
+      sashColor: 'wspu_tricolour',
+    });
+    engine.joinPlayer({
+      name: 'Hamish',
+      isHost: false,
+      outfitStyle: 'tweed_cap',
+      sashColor: 'gude_cause_gold',
+    });
+    engine.startMode(hostId, 'hide_and_seek', { roundDurationSec: 90, startingBobbies: 1 });
+    activateRound(engine);
+
+    const hider = engine.getSnapshot().players.find((p) => p.role === 'campaigner')!;
+    const seekerP = engine.getSnapshot().players.find((p) => p.role === 'bobby')!;
+
+    engine.updatePlayerState(hider.id, {
+      x: 40,
+      z: -10,
+      heading: 0,
+      speed: 0,
+      vehicleKind: null,
+      district: 'market_square',
+      hiding: true,
+    });
+    expect(engine.getPlayer(hider.id)?.hiding).toBe(true);
+
+    engine.updatePlayerState(hider.id, {
+      x: 40,
+      z: -10,
+      heading: 0,
+      speed: 4,
+      vehicleKind: null,
+      district: 'market_square',
+      hiding: true,
+    });
+    expect(engine.getPlayer(hider.id)?.hiding).toBe(false);
+
+    engine.updatePlayerState(hider.id, {
+      x: 40,
+      z: -10,
+      heading: 0,
+      speed: 0,
+      vehicleKind: null,
+      district: 'market_square',
+      hiding: true,
+    });
+    engine.updatePlayerState(seekerP.id, {
+      x: 43,
+      z: -10,
+      heading: 0,
+      speed: 1,
+      vehicleKind: null,
+      district: 'market_square',
+    });
+    engine.tick(0.2, 12000);
+    expect(engine.getPlayer(hider.id)?.found).toBe(false);
+    expect(engine.getPlayer(hider.id)?.score).toBeGreaterThan(0);
+
+    engine.updatePlayerState(seekerP.id, {
+      x: 41.2,
+      z: -10,
+      heading: 0,
+      speed: 1,
+      vehicleKind: null,
+      district: 'market_square',
+    });
+    engine.tick(0.2, 13000);
+    expect(engine.getPlayer(hider.id)?.found).toBe(true);
+    expect(engine.getSnapshot().hideAndSeek?.hidersFound).toBe(1);
+  });
+
+  it('lets hiders win when the bell rings with someone still tucked away', () => {
+    const { engine, hostId } = setupRoom();
+    engine.joinPlayer({
+      name: 'Isla',
+      isHost: false,
+      outfitStyle: 'blouse_boater',
+      sashColor: 'scottish_tartan',
+    });
+    engine.joinPlayer({
+      name: 'Ewan',
+      isHost: false,
+      outfitStyle: 'tweed_cap',
+      sashColor: 'wfl_green_gold',
+    });
+    engine.startMode(hostId, 'hide_and_seek', { roundDurationSec: 45, startingBobbies: 1 });
+    activateRound(engine);
+
+    const hider = engine.getSnapshot().players.find((p) => p.role === 'campaigner')!;
+    const seekerP = engine.getSnapshot().players.find((p) => p.role === 'bobby')!;
+    engine.updatePlayerState(hider.id, {
+      x: -180,
+      z: -180,
+      heading: 0,
+      speed: 0,
+      vehicleKind: null,
+      district: 'princes_parade',
+      hiding: true,
+    });
+    engine.updatePlayerState(seekerP.id, {
+      x: 180,
+      z: 170,
+      heading: 0,
+      speed: 0,
+      vehicleKind: null,
+      district: 'parliament_square',
+    });
+
+    for (let i = 0; i < 240; i += 1) {
+      engine.tick(0.2, 20000 + i * 200);
+    }
+    const finished = engine.getSnapshot();
+    expect(finished.phase).toBe('finished');
+    expect(finished.summary?.headline).toContain('HIDERS WIN');
+    const hiderRow = finished.summary?.podium.find((entry) => entry.id === hider.id);
+    expect(hiderRow?.statLabel).toContain('Still hidden');
+    expect(hiderRow?.score).toBeGreaterThanOrEqual(HIDE_AND_SEEK_RULES.stillHiddenBonus);
+    expect(finished.hideAndSeek?.hidersLeft).toBe(1);
+  });
+
+  it('sends a pupil who joins during the search straight onto the seeking side', () => {
+    const { engine, hostId } = setupRoom();
+    engine.joinPlayer({
+      name: 'Ailsa',
+      isHost: false,
+      outfitStyle: 'graduate_gown',
+      sashColor: 'wspu_tricolour',
+    });
+    engine.startMode(hostId, 'hide_and_seek', { roundDurationSec: 90, startingBobbies: 1 });
+    activateRound(engine);
+    const late = engine.joinPlayer({
+      name: 'Rory',
+      isHost: false,
+      outfitStyle: 'coat_hat',
+      sashColor: 'gude_cause_gold',
+    });
+    expect(engine.getPlayer(late.playerId)?.role).toBe('bobby');
+    expect(engine.getPlayer(late.playerId)?.found).toBe(false);
+  });
+
+  it('tucks practice-bot hiders so a teacher can demo the round from the whiteboard', () => {
+    const { engine, hostId } = setupRoom();
+    engine.addBots(hostId, 4);
+    engine.startMode(hostId, 'hide_and_seek', { roundDurationSec: 90, startingBobbies: 1 });
+    activateRound(engine);
+    engine.tick(0.2, 9000);
+    const snap = engine.getSnapshot();
+    expect(snap.hideAndSeek?.seekerCount).toBe(1);
+    expect((snap.hideAndSeek?.hidersLeft ?? 0) + (snap.hideAndSeek?.hidersFound ?? 0)).toBe(3);
+    const hiders = snap.players.filter((p) => p.role === 'campaigner' && !p.found);
+    expect(hiders.some((p) => p.hiding)).toBe(true);
   });
 });

@@ -24,6 +24,7 @@ function makeLabelTexture(
   role: MpPlayerRole,
   team: MpTurfTeam | null = null,
   hasPressBag = false,
+  badge: 'bobby' | 'seeker' | 'found' | 'tucked' | 'pupil' = 'pupil',
 ): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
@@ -37,10 +38,23 @@ function makeLabelTexture(
   let border = '#d99b26';
   let prefix = '';
 
-  if (role === 'bobby') {
+  const kind = badge !== 'pupil' ? badge : role === 'bobby' ? 'bobby' : 'pupil';
+  if (kind === 'bobby') {
     bg = 'rgba(18, 35, 74, 0.94)';
     border = '#e53935';
     prefix = '★ ';
+  } else if (kind === 'seeker') {
+    bg = 'rgba(14, 74, 42, 0.94)';
+    border = '#e6a823';
+    prefix = '🔍 ';
+  } else if (kind === 'found') {
+    bg = 'rgba(70, 64, 72, 0.9)';
+    border = '#bdbdbd';
+    prefix = '✓ ';
+  } else if (kind === 'tucked') {
+    bg = 'rgba(48, 24, 72, 0.9)';
+    border = '#ce93d8';
+    prefix = '';
   } else if (hasPressBag) {
     bg = 'rgba(130, 88, 12, 0.95)';
     border = '#ffeb3b';
@@ -163,6 +177,11 @@ interface RemoteAvatar {
   vehicleKind: VehicleKind | null;
   trick: MpPlayerState['trick'];
   trickAmount: number;
+  hiding: boolean;
+  found: boolean;
+  /** Hide and Seek seekers keep their own outfit instead of a constable uniform. */
+  plainSeeker: boolean;
+  nameBadge: 'bobby' | 'seeker' | 'found' | 'tucked' | 'pupil';
   chantText: string;
 }
 
@@ -241,8 +260,19 @@ export class RemotePlayerRenderer {
       av.vehicleKind = p.vehicleKind;
       av.trick = p.trick;
       av.trickAmount = p.trickAmount;
+      av.hiding = p.hiding;
+      av.found = p.found;
 
       const carriesBag = pressCarrierId !== null && p.id === pressCarrierId;
+      const plainSeeker = snapshot.mode === 'hide_and_seek' && p.role === 'bobby';
+      const nameBadge: RemoteAvatar['nameBadge'] =
+        snapshot.mode === 'hide_and_seek' && p.found
+          ? 'found'
+          : plainSeeker
+            ? 'seeker'
+            : snapshot.mode === 'hide_and_seek' && p.hiding
+              ? 'tucked'
+              : 'pupil';
       // Update appearance if role, team, carrier status, name, or outfit changed
       if (
         av.role !== p.role ||
@@ -250,7 +280,9 @@ export class RemotePlayerRenderer {
         av.hasPressBag !== carriesBag ||
         av.outfitStyle !== p.outfitStyle ||
         av.sashColor !== p.sashColor ||
-        av.name !== p.name
+        av.name !== p.name ||
+        av.plainSeeker !== plainSeeker ||
+        av.nameBadge !== nameBadge
       ) {
         av.role = p.role;
         av.team = p.team;
@@ -258,6 +290,8 @@ export class RemotePlayerRenderer {
         av.outfitStyle = p.outfitStyle;
         av.sashColor = p.sashColor;
         av.name = p.name;
+        av.plainSeeker = plainSeeker;
+        av.nameBadge = nameBadge;
         this.applyAvatarStyle(av);
       }
 
@@ -400,6 +434,15 @@ export class RemotePlayerRenderer {
         av.leftArm.rotation.x *= 0.85;
         av.rightArm.rotation.x = av.placardGroup.visible ? -1.1 : av.rightArm.rotation.x * 0.85;
       }
+      if (!isRiding && av.hiding && effectiveSpeed < 0.8) {
+        av.bodyGroup.position.y = -0.42;
+        av.bodyGroup.rotation.x = 0.7;
+        av.leftLeg.rotation.x = 1.15;
+        av.rightLeg.rotation.x = 1.2;
+        av.leftArm.rotation.x = 0.45;
+        av.rightArm.rotation.x = 0.45;
+      }
+      av.nameSprite.position.y = av.hiding && !isRiding ? 1.55 : 2.35;
       this.renderCharacter(av);
     }
 
@@ -557,6 +600,10 @@ export class RemotePlayerRenderer {
       vehicleKind: p.vehicleKind,
       trick: p.trick,
       trickAmount: p.trickAmount,
+      hiding: p.hiding,
+      found: p.found,
+      plainSeeker: false,
+      nameBadge: 'pupil',
       chantText: '',
     };
 
@@ -570,7 +617,7 @@ export class RemotePlayerRenderer {
 
     const nameMat = av.nameSprite.material as THREE.SpriteMaterial;
     if (nameMat.map) nameMat.map.dispose();
-    nameMat.map = makeLabelTexture(av.name, av.role, av.team, av.hasPressBag);
+    nameMat.map = makeLabelTexture(av.name, av.role, av.team, av.hasPressBag, av.nameBadge);
     nameMat.needsUpdate = true;
   }
 
@@ -630,7 +677,7 @@ export class RemotePlayerRenderer {
 
 /** How a classmate looks: their own outfit, a Turf War team coat, or a constable when a Bobby. */
 function remoteLook(av: RemoteAvatar): CharacterLook {
-  if (av.role === 'bobby') return constableLook(() => 0.5);
+  if (av.role === 'bobby' && !av.plainSeeker) return constableLook(() => 0.5);
   if (av.team) {
     const look = playerLook({
       outfitStyle: av.outfitStyle,
