@@ -538,11 +538,15 @@ function bootstrap(): void {
     heading: number;
     speed: number;
     kind: VehicleKind;
+    trickPitch: number;
+    trickHop: number;
   } = {
     pos: { x: 0, z: 0 },
     heading: 0,
     speed: 0,
     kind: 'bicycle',
+    trickPitch: 0,
+    trickHop: 0,
   };
   const directorCtxScratch: DirectorContext = {
     playerPos: player.position,
@@ -1084,6 +1088,7 @@ function bootstrap(): void {
   let hostSpectatorAngle = 0;
   let hostFollowId: string | null = null;
   let mpLastPhase: string = '';
+  let bikeParadeLent = false;
 
   const formatMpTimer = (sec: number): string => {
     const s = Math.max(0, Math.ceil(sec));
@@ -1146,6 +1151,28 @@ function bootstrap(): void {
             'info',
           );
         }
+      }
+
+      if (
+        snap.mode === 'bike_tricks' &&
+        (snap.phase === 'countdown' || snap.phase === 'active') &&
+        interiors.getActiveId() === null
+      ) {
+        const ridingNow = vehicles.getActiveVehicle();
+        if ((!ridingNow || ridingNow.kind !== 'bicycle') && !bikeParadeLent) {
+          const lent = vehicles.lendParadeBicycle(player.position, player.heading);
+          bikeParadeLent = true;
+          if (lent) {
+            player.setVisible(true);
+            player.position.x = lent.x;
+            player.position.z = lent.z;
+            player.heading = lent.heading;
+            store.setActiveVehicle(lent.id, lent.kind);
+            hud.showToast('A Safety Bicycle is yours for the parade!', 'info');
+          }
+        }
+      } else if (snap.mode !== 'bike_tricks') {
+        bikeParadeLent = false;
       }
 
       // Extra Police Patrols toggle from Host (or Soapbox convergence phase!)
@@ -1214,6 +1241,13 @@ function bootstrap(): void {
         roleBadge = sb.policeConverging ? '👮 HOLD STAGE!' : `📣 STAGE #${sb.stageNumber}`;
         roleTone = sb.policeConverging ? 'bobby' : 'blitz';
         subText = `${sb.stageTitle} • Moves in ${Math.ceil(sb.relocateInSec)}s • Chant [Space] inside ring!`;
+      } else if (snap.mode === 'bike_tricks') {
+        roleBadge = '🚲 BIKE TRICKS';
+        roleTone = 'blitz';
+        const leader = snap.bikeTricks?.leaderName;
+        subText = leader
+          ? `Leader: ${leader} • [Shift] Wheelie  [C] 360  [Q] Stoppie  [E] Hop`
+          : 'Ride! [Shift] Wheelie  [C] 360  [Q] Stoppie  [E] Hop';
       }
 
       if (snap.phase === 'finished' && snap.summary) {
@@ -1245,6 +1279,7 @@ function bootstrap(): void {
     setHostSpectatorClarity(false);
     hostFollowId = null;
     mpLastPhase = '';
+    bikeParadeLent = false;
     player.setBobbyDisguise(false);
     player.setSpeedMultiplier(1.0);
     player.setCarryPlacard(false);
@@ -1721,6 +1756,10 @@ function bootstrap(): void {
             : 'Horn';
       const exitVerb = activeVeh.kind === 'tram' ? 'Alight from' : 'Exit';
       markers.setPrompt(null, '');
+      const parade = mpClient.getSnapshot();
+      if (parade?.mode === 'bike_tricks' && activeVeh.kind === 'bicycle' && parade.phase !== 'finished') {
+        return '[Shift] Wheelie • [C] 360 • [Q] Stoppie • [E] Hop • [F] Exit • [Space] Bell';
+      }
       return `[F] ${exitVerb} ${VEHICLE_LABELS[activeVeh.kind]} • [G] Toss Leaflets • [Space] ${hornLabel}`;
     }
 
@@ -1869,6 +1908,17 @@ function bootstrap(): void {
                 dist: 42,
                 height: 28,
               };
+            } else if (mpSnap.mode === 'bike_tricks' && mpSnap.bikeTricks?.leaderId) {
+              const leaderPos = remotePlayers.getAvatarPosition(mpSnap.bikeTricks.leaderId);
+              if (leaderPos) {
+                focusTarget = {
+                  x: leaderPos.x,
+                  z: leaderPos.z,
+                  heading: leaderPos.heading,
+                  dist: 22,
+                  height: 12,
+                };
+              }
             } else if (mpSnap.mode === 'grand_march' && mpSnap.grandMarch) {
               focusTarget = {
                 x: mpSnap.grandMarch.checkpointPos.x,
@@ -2148,8 +2198,26 @@ function bootstrap(): void {
       }
     }
 
+    // Safety Bicycle Display: Shift wheelie, C 360, Q stoppie, E hop. Other rounds leave riding unchanged.
+    const paradeSnap = mpClient.isConnected() ? mpClient.getSnapshot() : null;
+    const paradeBike =
+      paradeSnap?.mode === 'bike_tricks' &&
+      paradeSnap.phase !== 'finished' &&
+      vehicles.getActiveVehicle()?.kind === 'bicycle';
+    if (paradeBike) {
+      vehicles.setBicycleTrickCommands({
+        wheelie: snap.sprint && snap.moveZ > 0.15,
+        stoppie: snap.stoneJustPressed,
+        hop: snap.interactJustPressed,
+        spin: snap.chalkJustPressed,
+      });
+    } else {
+      vehicles.setBicycleTrickCommands(null);
+    }
+
     // Update Vehicles, Trams & 12 Ambient Cruising Cars (passing player.position so traffic brakes politely!)
     const vehRes = vehicles.update(dt, snap, store.getState().alertStars, player.position);
+    const landedTricks = vehicles.consumeCompletedTricks();
     if (vehRes.hornTriggered) {
       soundEngine.playSfx(vehRes.hornTriggered);
     }
@@ -2204,6 +2272,9 @@ function bootstrap(): void {
       followTargetScratch.heading = activeVehAfterSafety.heading;
       followTargetScratch.speed = activeVehAfterSafety.speed;
       followTargetScratch.kind = activeVehAfterSafety.kind;
+      const trickPose = vehicles.getBicycleTrickPose();
+      followTargetScratch.trickPitch = trickPose.pitch;
+      followTargetScratch.trickHop = trickPose.hop;
       player.update(dt, snap, camera, store.getState().alertStars, followTargetScratch);
     } else {
       player.update(dt, snap, camera, store.getState().alertStars);
@@ -2668,6 +2739,8 @@ function bootstrap(): void {
       const activeMpVeh = vehicles.getActiveVehicle();
       const playerSpeed = activeMpVeh ? Math.abs(activeMpVeh.speed) : player.getHorizontalSpeed();
       const curDistrict = getDistrictAt(player.position.x, player.position.z);
+      const sentPose = vehicles.getBicycleTrickPose();
+      const trickLanded = landedTricks.length > 0;
       mpClient.sendPlayerState(
         player.position.x,
         player.position.z,
@@ -2676,7 +2749,15 @@ function bootstrap(): void {
         activeMpVeh ? activeMpVeh.kind : null,
         curDistrict,
         now,
+        sentPose.trick,
+        sentPose.amount,
+        trickLanded,
       );
+      if (trickLanded && activeMpVeh?.kind === 'bicycle') {
+        for (const kind of landedTricks) {
+          mpClient.sendTrick(kind, playerSpeed);
+        }
+      }
 
       if (snap.jumpOrAction) {
         mpClient.sendChant();

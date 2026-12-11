@@ -12,6 +12,7 @@ import {
 } from './vehicleModels';
 import type {
   AlertStars,
+  BikeTrickKind,
   SfxName,
   Vec2,
   VehicleKind,
@@ -129,6 +130,12 @@ interface VehicleInternal {
   speed: number;
   steerAngle: number;
   wheelSpin: number;
+  /** Radians, positive lifts the front wheel (wheelie), negative lifts the rear (stoppie). */
+  trickPitch: number;
+  trickHop: number;
+  trickHopVel: number;
+  /** Radians still to turn for an in-progress 360. */
+  spinRemain: number;
   occupied: boolean;
   // Tram-only fields
   splineT: number;
@@ -325,6 +332,16 @@ export class VehicleManager {
   private readonly snapshots: VehicleSnapshot[] = [];
   private activeVehicle: VehicleInternal | null = null;
   private hornCooldown = 0;
+  private bikeTrickCommands: {
+    wheelie: boolean;
+    stoppie: boolean;
+    hop: boolean;
+    spin: boolean;
+  } | null = null;
+  private completedTricks: BikeTrickKind[] = [];
+  private wheelieLatched = false;
+  private stoppieLatched = false;
+  private stoppieHold = 0;
 
   // Instanced visual layers (compact draw calls!)
   private readonly shadowInst: THREE.InstancedMesh;
@@ -482,6 +499,10 @@ export class VehicleManager {
         speed: 0,
         steerAngle: 0,
         wheelSpin: 0,
+        trickPitch: 0,
+        trickHop: 0,
+        trickHopVel: 0,
+        spinRemain: 0,
         occupied: false,
         splineT: 0,
         stopWaitSec: 0,
@@ -527,6 +548,10 @@ export class VehicleManager {
         speed: TRAM_CRUISE_SPEED,
         steerAngle: 0,
         wheelSpin: 0,
+        trickPitch: 0,
+        trickHop: 0,
+        trickHopVel: 0,
+        spinRemain: 0,
         occupied: false,
         splineT: startT,
         stopWaitSec: 0,
@@ -631,6 +656,76 @@ export class VehicleManager {
     target.snapshot.occupied = true;
     this.activeVehicle = target;
     return target.snapshot;
+  }
+
+  /**
+   * Put the nearest free Safety Bicycle under the pupil and mount it.
+   * World bikes are local to each client, so every pupil can have one.
+   */
+  lendParadeBicycle(pos: Vec2, heading: number): VehicleSnapshot | null {
+    let best: VehicleInternal | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.vehicles.length; i += 1) {
+      const v = this.vehicles[i];
+      if (v.kind !== 'bicycle' || v.occupied) continue;
+      const d = Math.hypot(v.x - pos.x, v.z - pos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = v;
+      }
+    }
+    if (!best) return null;
+    const safeH = Number.isFinite(heading) ? heading : best.heading;
+    best.x = pos.x;
+    best.z = pos.z;
+    best.heading = safeH;
+    best.speed = 0;
+    best.vx = 0;
+    best.vz = 0;
+    best.trickPitch = 0;
+    best.trickHop = 0;
+    best.trickHopVel = 0;
+    best.spinRemain = 0;
+    best.snapshot.x = pos.x;
+    best.snapshot.z = pos.z;
+    best.snapshot.heading = safeH;
+    best.snapshot.speed = 0;
+    return this.enterVehicle(best.id);
+  }
+
+  /** Called each frame while a pupil is in the Safety Bicycle Display. Null leaves riding unchanged. */
+  setBicycleTrickCommands(
+    commands: { wheelie: boolean; stoppie: boolean; hop: boolean; spin: boolean } | null,
+  ): void {
+    this.bikeTrickCommands = commands;
+  }
+
+  consumeCompletedTricks(): BikeTrickKind[] {
+    const done = this.completedTricks;
+    this.completedTricks = [];
+    return done;
+  }
+
+  getBicycleTrickPose(): { trick: BikeTrickKind | null; amount: number; pitch: number; hop: number } {
+    const v = this.activeVehicle;
+    if (!v || v.kind !== 'bicycle') {
+      return { trick: null, amount: 0, pitch: 0, hop: 0 };
+    }
+    const hop = v.trickHop;
+    const pitch = v.trickPitch;
+    if (v.spinRemain > 0.05) {
+      return { trick: 'spin', amount: Math.min(1, v.spinRemain / (Math.PI * 2)), pitch, hop };
+    }
+    if (hop > 0.08) {
+      return { trick: 'hop', amount: Math.min(1, hop / 0.7), pitch, hop };
+    }
+    if (pitch > 0.08) {
+      return { trick: 'wheelie', amount: Math.min(1, pitch / 0.78), pitch, hop };
+    }
+    if (pitch < -0.08) {
+      return { trick: 'stoppie', amount: Math.min(1, -pitch / 0.55), pitch, hop };
+    }
+    return { trick: null, amount: 0, pitch: 0, hop: 0 };
   }
 
   exitCurrentVehicle(activeAlert: AlertStars): Vec2 | null {
@@ -996,6 +1091,70 @@ export class VehicleManager {
 
     const actualDist = Math.hypot(v.x - prevX, v.z - prevZ);
     v.wheelSpin += (v.speed >= 0 ? 1 : -1) * (actualDist / 0.38);
+    this.stepBicycleTricks(v, dt);
+  }
+
+  /**
+   * Wheelie, 360, stoppie and hop on the occupied Safety Bicycle.
+   * A trick is reported once, when it actually lands: the front wheel up,
+   * a full turn finished, the rear wheel up, or the hop leaving the ground.
+   */
+  private stepBicycleTricks(v: VehicleInternal, dt: number): void {
+    const commands = v.occupied && v.kind === 'bicycle' ? this.bikeTrickCommands : null;
+    if (!commands && v.trickPitch === 0 && v.trickHop === 0 && v.spinRemain === 0 && v.trickHopVel === 0) {
+      return;
+    }
+
+    if (commands?.spin && v.spinRemain <= 0 && v.speed >= 2) {
+      v.spinRemain = Math.PI * 2;
+    }
+    if (v.spinRemain > 0) {
+      const step = Math.min(v.spinRemain, 9.6 * dt);
+      v.heading += step;
+      v.spinRemain -= step;
+      if (v.spinRemain <= 0.001) {
+        v.spinRemain = 0;
+        this.completedTricks.push('spin');
+      }
+    }
+
+    if (commands?.stoppie) this.stoppieHold = 0.55;
+    this.stoppieHold = Math.max(0, this.stoppieHold - dt);
+
+    let targetPitch = 0;
+    if (this.stoppieHold > 0 && v.speed >= 3.2) {
+      targetPitch = -0.55;
+    } else if (commands?.wheelie && v.speed >= 4.2) {
+      targetPitch = 0.78;
+    }
+    v.trickPitch += (targetPitch - v.trickPitch) * Math.min(1, dt * 7);
+
+    if (v.trickPitch > 0.5 && !this.wheelieLatched) {
+      this.wheelieLatched = true;
+      this.completedTricks.push('wheelie');
+    } else if (v.trickPitch < 0.15) {
+      this.wheelieLatched = false;
+    }
+
+    if (v.trickPitch < -0.38 && !this.stoppieLatched) {
+      this.stoppieLatched = true;
+      this.completedTricks.push('stoppie');
+    } else if (v.trickPitch > -0.1) {
+      this.stoppieLatched = false;
+    }
+
+    if (commands?.hop && v.trickHop <= 0.02 && v.trickHopVel <= 0 && v.speed >= 1.5) {
+      v.trickHopVel = 4.6;
+      this.completedTricks.push('hop');
+    }
+    if (v.trickHop > 0 || v.trickHopVel !== 0) {
+      v.trickHop += v.trickHopVel * dt;
+      v.trickHopVel -= 14 * dt;
+      if (v.trickHop <= 0) {
+        v.trickHop = 0;
+        v.trickHopVel = 0;
+      }
+    }
   }
 
   private syncAllVisuals(): void {
@@ -1022,7 +1181,8 @@ export class VehicleManager {
         // Local +X is (cosH, -sinH), local +Z is (sinH, cosH)
         const wx = v.x + cosH * m.localX + sinH * m.localZ;
         const wz = v.z - sinH * m.localX + cosH * m.localZ;
-        dummy.position.set(wx, m.localY, wz);
+        const wheelLift = Math.max(0, Math.sin(v.trickPitch) * m.localZ);
+        dummy.position.set(wx, m.localY + v.trickHop + wheelLift, wz);
         dummy.rotation.set(v.wheelSpin, v.heading + (m.steerable ? v.steerAngle : 0), 0);
         dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
         dummy.updateMatrix();
@@ -1032,11 +1192,13 @@ export class VehicleManager {
       // 3. Update vehicle body
       if (v.kind === 'bicycle') {
         if (this.bikeBodyInst && v.instIndex >= 0) {
-          dummy.position.set(v.x, 0, v.z);
-          dummy.rotation.set(0, v.heading, 0);
+          dummy.rotation.order = 'YXZ';
+          dummy.position.set(v.x, v.trickHop + Math.abs(Math.sin(v.trickPitch)) * 0.12, v.z);
+          dummy.rotation.set(-v.trickPitch, v.heading, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           this.bikeBodyInst.setMatrixAt(v.instIndex, dummy.matrix);
+          dummy.rotation.order = 'XYZ';
         }
       } else if (v.kind === 'motorcar') {
         if (this.motorcarBodyInst && v.instIndex >= 0) {

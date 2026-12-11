@@ -304,6 +304,10 @@ export class ClassroomRoomDO {
       case 'state':
         engine.updatePlayerState(client.playerId, msg);
         break;
+      case 'trick':
+        engine.handleTrick(client.playerId, msg.kind, Date.now(), msg.speed);
+        this.broadcastSnapshot(game);
+        break;
       case 'customize':
         engine.customizePlayer(client.playerId, msg);
         break;

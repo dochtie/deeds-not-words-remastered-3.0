@@ -7,6 +7,7 @@ import type {
 import {
   normalizeRoomCode,
   type ClientMessage,
+  type MpBikeTrick,
   type MpGameMode,
   type MpRoomSettings,
   type MpRoomSnapshot,
@@ -315,9 +316,12 @@ export class MultiplayerClient {
     vehicleKind: VehicleKind | null,
     district: DistrictId,
     nowMs = performance.now(),
+    trick: MpBikeTrick | null = null,
+    trickAmount = 0,
+    force = false,
   ): void {
     if (!this.connected || this.isHostFlag) return;
-    if (nowMs - this.lastStateSendMs < 80) return; // ~12.5 Hz
+    if (!force && nowMs - this.lastStateSendMs < 80) return; // ~12.5 Hz
     this.lastStateSendMs = nowMs;
     this.send({
       type: 'state',
@@ -327,7 +331,14 @@ export class MultiplayerClient {
       speed,
       vehicleKind,
       district,
+      trick,
+      trickAmount,
     });
+  }
+
+  sendTrick(kind: MpBikeTrick, speed: number): void {
+    if (!this.connected || this.isHostFlag) return;
+    this.send({ type: 'trick', kind, speed });
   }
 
   sendChant(text?: string): void {
@@ -593,6 +604,9 @@ export class MultiplayerClient {
       }
       case 'state':
         engine.updatePlayerState(peerId, msg);
+        break;
+      case 'trick':
+        engine.handleTrick(peerId, msg.kind, Date.now(), msg.speed);
         break;
       case 'customize':
         engine.customizePlayer(peerId, msg);

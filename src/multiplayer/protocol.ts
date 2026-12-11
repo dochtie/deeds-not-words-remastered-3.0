@@ -1,4 +1,5 @@
 import type {
+  BikeTrickKind,
   DistrictId,
   OutfitStyle,
   SashColor,
@@ -13,7 +14,34 @@ export type MpGameMode =
   | 'district_blitz'
   | 'turf_war'
   | 'stop_the_press'
-  | 'king_of_soapbox';
+  | 'king_of_soapbox'
+  | 'bike_tricks';
+
+export type MpBikeTrick = BikeTrickKind;
+
+/**
+ * Safety Bicycle Display rules.
+ * A trick scores only in an active `bike_tricks` round, only while the pupil
+ * is riding a bicycle, and only above that trick's minimum speed. Each kind
+ * has its own cooldown so holding a key cannot flood the score.
+ *
+ *   Wheelie    hold Shift while riding     speed ≥ 4.2    20 pts    1.1s
+ *   360        tap C                        speed ≥ 2.0    35 pts    1.5s
+ *   Stoppie    tap Q                        speed ≥ 3.2    25 pts    1.1s
+ *   Bunny hop  tap E                        speed ≥ 1.5    12 pts    0.7s
+ */
+export const BIKE_TRICK_RULES: Readonly<
+  Record<MpBikeTrick, { points: number; minSpeed: number; cooldownMs: number; label: string }>
+> = {
+  wheelie: { points: 20, minSpeed: 4.2, cooldownMs: 1100, label: 'WHEELIE!' },
+  spin: { points: 35, minSpeed: 2, cooldownMs: 1500, label: '360!' },
+  stoppie: { points: 25, minSpeed: 3.2, cooldownMs: 1100, label: 'STOPPIE!' },
+  hop: { points: 12, minSpeed: 1.5, cooldownMs: 700, label: 'BUNNY HOP!' },
+};
+
+export function isBikeTrick(kind: unknown): kind is MpBikeTrick {
+  return kind === 'wheelie' || kind === 'spin' || kind === 'stoppie' || kind === 'hop';
+}
 
 export type MpPlayerRole = 'host' | 'campaigner' | 'bobby';
 
@@ -49,6 +77,10 @@ export interface MpPlayerState {
   heading: number;
   speed: number;
   vehicleKind: VehicleKind | null;
+  /** Live bicycle pose, replicated so classmates see the trick. Not used for scoring. */
+  trick: MpBikeTrick | null;
+  /** 0..1 strength of `trick` (how high the wheelie, hop, or stoppie is). */
+  trickAmount: number;
   district: DistrictId;
   isBot: boolean;
   score: number;
@@ -328,6 +360,15 @@ export const SOAPBOX_STAGES: readonly MpSoapboxStage[] = [
   },
 ];
 
+export interface MpBikeTricksState {
+  wheelies: number;
+  spins: number;
+  stoppies: number;
+  hops: number;
+  leaderId: string | null;
+  leaderName: string | null;
+}
+
 export interface MpSoapboxState {
   x: number;
   z: number;
@@ -356,6 +397,7 @@ export interface MpRoomSnapshot {
   turfWar: MpTurfWarState | null;
   stopThePress: MpStopThePressState | null;
   soapbox: MpSoapboxState | null;
+  bikeTricks: MpBikeTricksState | null;
   districtScores: Record<DistrictId, number>;
   feed: MpFeedEvent[];
   summary: MpRoundSummary | null;
@@ -397,6 +439,11 @@ export const MODE_LABELS: Readonly<Record<MpGameMode, { title: string; short: st
     short: 'Soapbox King',
     desc: 'Hold the moving Soapbox Stage and chant [Space] for bonus points before the stage leaps to a new district!',
   },
+  bike_tricks: {
+    title: 'Safety Bicycle Display',
+    short: 'Bike Tricks',
+    desc: 'Borrow a Safety Bicycle. Hold [Shift] to wheelie, [C] for a 360, [Q] for a stoppie, and [E] to hop. Highest score when time runs out wins!',
+  },
 };
 
 export const CHANT_SLOGANS: readonly string[] = [
@@ -431,6 +478,13 @@ export type ClientMessage =
       speed: number;
       vehicleKind: VehicleKind | null;
       district: DistrictId;
+      trick?: MpBikeTrick | null;
+      trickAmount?: number;
+    }
+  | {
+      type: 'trick';
+      kind: MpBikeTrick;
+      speed: number;
     }
   | {
       type: 'customize';

@@ -118,6 +118,7 @@ export class PlayerController {
   private bobbyDisguise = false;
   private speedMultiplier = 1;
   private carryPlacard = false;
+  private rideHop = 0;
 
   // Chase camera state (zero per-frame allocations)
   private camYaw: number;
@@ -320,7 +321,14 @@ export class PlayerController {
     input: InputSnapshot,
     camera: THREE.PerspectiveCamera,
     activeAlert: AlertStars,
-    followTarget?: { pos: Vec2; heading: number; speed: number; kind?: 'bicycle' | 'motorcar' | 'delivery_van' | 'tram' },
+    followTarget?: {
+      pos: Vec2;
+      heading: number;
+      speed: number;
+      kind?: 'bicycle' | 'motorcar' | 'delivery_van' | 'tram';
+      trickPitch?: number;
+      trickHop?: number;
+    },
   ): void {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
 
@@ -340,6 +348,7 @@ export class PlayerController {
 
     if (followTarget) {
       // Riding a vehicle/tram: keep character visibly mounted!
+      this.rideHop = 0;
       this.position.x = clamp(followTarget.pos.x, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
       this.position.z = clamp(followTarget.pos.z, -WORLD_PLAYABLE_LIMIT, WORLD_PLAYABLE_LIMIT);
       this.heading = followTarget.heading;
@@ -353,9 +362,12 @@ export class PlayerController {
       isMoving = moveSpeed > 0.4;
 
       if (followTarget.kind === 'bicycle') {
-        // Seated upright on the bicycle saddle, hands reaching onto the brass handlebars, legs pedaling!
-        this.bodyGroup.position.set(0, 0.36, -0.18);
-        this.bodyGroup.rotation.x = 0.22;
+        // Seated on the saddle. A wheelie leans back, a stoppie leans forward, a hop lifts the rider.
+        const trickPitch = followTarget.trickPitch ?? 0;
+        const trickHop = followTarget.trickHop ?? 0;
+        this.rideHop = trickHop;
+        this.bodyGroup.position.set(0, 0.36 + trickHop, -0.18);
+        this.bodyGroup.rotation.x = 0.22 - trickPitch * 0.9;
         if (isMoving) {
           this.walkPhase += safeDt * Math.max(3.5, moveSpeed * 1.65);
         }
@@ -368,6 +380,7 @@ export class PlayerController {
           this.rightArmPivot.rotation.z = 0;
         }
       } else if (followTarget.kind === 'motorcar') {
+        this.rideHop = 0;
         // Seated in the open-top WSPU campaign motorcar driver's bench!
         this.bodyGroup.position.set(0, 0.48, -0.45);
         this.bodyGroup.rotation.x = 0.06;
@@ -401,6 +414,7 @@ export class PlayerController {
         }
       }
     } else {
+      this.rideHop = 0;
       // On-foot camera-relative movement (restore standing posture)
       this.bodyGroup.position.x = 0;
       this.bodyGroup.position.z = 0;
@@ -804,7 +818,7 @@ export class PlayerController {
   }
 
   private syncMeshTransform(): void {
-    this.mesh.position.set(this.position.x, 0, this.position.z);
+    this.mesh.position.set(this.position.x, this.rideHop, this.position.z);
     this.mesh.rotation.y = this.heading;
     this.renderAvatar();
   }
