@@ -71,6 +71,7 @@ import { IndoorMiniGameController } from './ui/indoorMiniGame';
 
 import { installReadOnlyTelemetry } from './core/telemetry';
 import {
+  HIDE_AND_SEEK_RULES,
   MODE_LABELS,
   normalizeRoomCode,
   type MpRoomSnapshot,
@@ -1128,10 +1129,11 @@ function bootstrap(): void {
     const me = snap.players.find((p) => p.id === mpClient.getPlayerId());
     if (me) {
       const isBobby = snap.mode === 'infection_tag' && me.role === 'bobby';
+      const isSeeker = snap.mode === 'hide_and_seek' && me.role === 'bobby';
       const carriesPressBag =
         snap.mode === 'stop_the_press' && snap.stopThePress?.carrierId === me.id;
       player.setBobbyDisguise(isBobby);
-      player.setSpeedMultiplier(isBobby ? 1.13 : carriesPressBag ? 0.96 : 1.0);
+      player.setSpeedMultiplier(isBobby || isSeeker ? 1.13 : carriesPressBag ? 0.96 : 1.0);
       player.setCarryPlacard(
         (snap.mode === 'grand_march' || carriesPressBag) && !vehicles.getActiveVehicle(),
       );
@@ -1248,6 +1250,35 @@ function bootstrap(): void {
         subText = leader
           ? `Leader: ${leader} • [Shift] Wheelie  [C] 360  [Q] Stoppie  [E] Hop`
           : 'Ride! [Shift] Wheelie  [C] 360  [Q] Stoppie  [E] Hop';
+      } else if (snap.mode === 'hide_and_seek' && snap.hideAndSeek) {
+        const hs = snap.hideAndSeek;
+        if (snap.phase === 'countdown') {
+          if (isSeeker) {
+            roleBadge = '🔍 SEEKER';
+            roleTone = 'blitz';
+            subText = 'Cover your eyes — the search begins when the countdown ends!';
+          } else {
+            roleBadge = '🟣 HIDER';
+            roleTone = 'campaigner';
+            subText = 'Scatter, then hold [Shift] and stand still before the search begins!';
+          }
+        } else if (me.found) {
+          roleBadge = '✓ FOUND';
+          roleTone = 'campaigner';
+          subText = `${hs.hidersLeft} still hiding • Seekers ${hs.seekerScore} pts`;
+        } else if (isSeeker) {
+          roleBadge = '🔍 SEEKER';
+          roleTone = 'blitz';
+          subText = `${hs.hidersLeft} still hiding • Walk close to find them • ${me.tags} found`;
+        } else if (me.hiding) {
+          roleBadge = '🙈 TUCKED';
+          roleTone = 'campaigner';
+          subText = `Stay still! ${hs.seekerCount} seeker${hs.seekerCount === 1 ? '' : 's'} looking`;
+        } else {
+          roleBadge = '🟣 HIDER';
+          roleTone = 'campaigner';
+          subText = `Hold [Shift] and stand still to tuck • ${hs.hidersLeft} still hiding`;
+        }
       }
 
       if (snap.phase === 'finished' && snap.summary) {
@@ -1281,6 +1312,7 @@ function bootstrap(): void {
     mpLastPhase = '';
     bikeParadeLent = false;
     player.setBobbyDisguise(false);
+    player.setTuckPose(false);
     player.setSpeedMultiplier(1.0);
     player.setCarryPlacard(false);
     player.setVisible(true);
@@ -1378,6 +1410,9 @@ function bootstrap(): void {
       syncMultiplayerState(snapshot);
     },
     onTeleport: (pos) => {
+      if (interiors.getActiveId() !== null) {
+        exitIndoorRoom(false);
+      }
       exitVehicleCleanly();
       player.teleport({ x: pos.x, z: pos.z }, pos.heading);
       store.setLocationContext(getDistrictAt(pos.x, pos.z), false);
@@ -1575,6 +1610,20 @@ function bootstrap(): void {
           return `[Space / E] Chant on the ${sb.stageTitle} Soapbox (+25 pts)! Moves in ${Math.ceil(sb.relocateInSec)}s`;
         }
         return `Race to ${sb.stageTitle} Soapbox (${Math.round(d)}m) — follow the golden beam!`;
+      }
+      if (mpSnap?.mode === 'hide_and_seek' && mpSnap.phase !== 'finished') {
+        const me = mpSnap.players.find((p) => p.id === mpClient.getPlayerId());
+        markers.setPrompt(null, '');
+        if (mpSnap.phase === 'countdown' && me?.role === 'bobby') {
+          return 'Wait for the countdown, then walk the streets to find tucked classmates!';
+        }
+        if (me?.role === 'bobby') {
+          return 'Walk right up to a classmate to find them. Tucked hiders are much harder to spot!';
+        }
+        if (me?.found) {
+          return 'You have been found! Cheer the hiders who are still tucked away.';
+        }
+        return 'Hold [Shift] and stand still to tuck away. Walking in the open is easier to find!';
       }
     }
 
@@ -1926,6 +1975,16 @@ function bootstrap(): void {
                 dist: 46,
                 height: 30,
               };
+            } else if (mpSnap.mode === 'hide_and_seek') {
+              const seeker = mpSnap.players.find((p) => p.role === 'bobby');
+              const leader = mpSnap.hideAndSeek?.leaderId
+                ? mpSnap.players.find((p) => p.id === mpSnap.hideAndSeek?.leaderId)
+                : undefined;
+              const focus = seeker ?? leader;
+              const sPos = focus ? remotePlayers.getAvatarPosition(focus.id) : null;
+              if (sPos) {
+                focusTarget = { x: sPos.x, z: sPos.z, dist: 32, height: 22 };
+              }
             } else if (mpSnap.mode === 'infection_tag') {
               const bobby = mpSnap.players.find((p) => p.role === 'bobby');
               const bPos = bobby ? remotePlayers.getAvatarPosition(bobby.id) : null;
@@ -2266,6 +2325,24 @@ function bootstrap(): void {
 
     player.setCameraZoom(grandMarchActive ? 1.55 : 1);
     const activeVehAfterSafety = vehicles.getActiveVehicle();
+    let moveSnap = snap;
+    if (mpClient.isConnected() && !mpClient.isHost() && !activeVehAfterSafety && !player.isGodMode()) {
+      const hideSnap = mpClient.getSnapshot();
+      const hideMe = hideSnap?.players.find((p) => p.id === mpClient.getPlayerId());
+      const hidingRound =
+        hideSnap?.mode === 'hide_and_seek' &&
+        (hideSnap.phase === 'countdown' || hideSnap.phase === 'active') &&
+        hideMe?.role === 'campaigner' &&
+        !hideMe.found;
+      if (hidingRound && snap.sprint) {
+        moveSnap = { ...snap, sprint: false };
+        player.setTuckPose(true);
+      } else {
+        player.setTuckPose(false);
+      }
+    } else {
+      player.setTuckPose(false);
+    }
     if (activeVehAfterSafety) {
       followTargetScratch.pos.x = activeVehAfterSafety.x;
       followTargetScratch.pos.z = activeVehAfterSafety.z;
@@ -2275,9 +2352,9 @@ function bootstrap(): void {
       const trickPose = vehicles.getBicycleTrickPose();
       followTargetScratch.trickPitch = trickPose.pitch;
       followTargetScratch.trickHop = trickPose.hop;
-      player.update(dt, snap, camera, store.getState().alertStars, followTargetScratch);
+      player.update(dt, moveSnap, camera, store.getState().alertStars, followTargetScratch);
     } else {
-      player.update(dt, snap, camera, store.getState().alertStars);
+      player.update(dt, moveSnap, camera, store.getState().alertStars);
     }
     const outdoorStep = player.consumeFootstep();
     if (outdoorStep.step && !activeVehAfterSafety) soundEngine.footstep(false, outdoorStep.running);
@@ -2670,6 +2747,14 @@ function bootstrap(): void {
         const door = OUTDOOR_INDOOR_DOORS[i];
         if (dist2D(player.position.x, player.position.z, door.pos.x, door.pos.z) <= door.radius) {
           handledIndoorOrPaper = true;
+          const doorSnap = mpClient.isConnected() ? mpClient.getSnapshot() : null;
+          if (
+            doorSnap?.mode === 'hide_and_seek' &&
+            (doorSnap.phase === 'countdown' || doorSnap.phase === 'active')
+          ) {
+            hud.showToast('Stay out on the streets — the secret meeting is a hide and seek round!', 'info');
+            break;
+          }
           enterIndoorRoom(door.id, false);
           const roomCfg = interiors.getActiveConfig()!;
           player.updateIndoor(0, snap, camera, roomCfg);
@@ -2741,6 +2826,17 @@ function bootstrap(): void {
       const curDistrict = getDistrictAt(player.position.x, player.position.z);
       const sentPose = vehicles.getBicycleTrickPose();
       const trickLanded = landedTricks.length > 0;
+      const hideSnap = mpClient.getSnapshot();
+      const hideMe = hideSnap?.players.find((p) => p.id === mpClient.getPlayerId());
+      const wantHide =
+        hideSnap?.mode === 'hide_and_seek' &&
+        (hideSnap.phase === 'countdown' || hideSnap.phase === 'active') &&
+        hideMe?.role === 'campaigner' &&
+        !hideMe.found &&
+        !activeMpVeh &&
+        !player.isGodMode() &&
+        snap.sprint &&
+        playerSpeed <= HIDE_AND_SEEK_RULES.tuckMaxSpeed;
       mpClient.sendPlayerState(
         player.position.x,
         player.position.z,
@@ -2752,6 +2848,7 @@ function bootstrap(): void {
         sentPose.trick,
         sentPose.amount,
         trickLanded,
+        wantHide,
       );
       if (trickLanded && activeMpVeh?.kind === 'bicycle') {
         for (const kind of landedTricks) {
@@ -2936,8 +3033,12 @@ function bootstrap(): void {
       const mpSnap = mpClient.getSnapshot();
       const myId = mpClient.getPlayerId();
       if (mpSnap) {
+        const iAmSeeker =
+          mpSnap.mode === 'hide_and_seek' &&
+          mpSnap.players.some((p) => p.id === myId && p.role === 'bobby');
         minimapFrameScratch.remotePlayers = mpSnap.players
           .filter((p) => p.id !== myId)
+          .filter((p) => !(iAmSeeker && p.role === 'campaigner' && !p.found))
           .map((p) => ({
             x: p.x,
             z: p.z,
