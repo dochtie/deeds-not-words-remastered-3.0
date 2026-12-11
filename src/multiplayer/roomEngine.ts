@@ -13,13 +13,17 @@ import {
   resolveCircleAABB,
 } from '../world/cityData';
 import {
+  BIKE_TRICK_RULES,
   BLITZ_LOCATIONS,
   CHANT_SLOGANS,
   DEFAULT_ROOM_SETTINGS,
   GRAND_MARCH_CHECKPOINTS,
   MODE_LABELS,
   SOAPBOX_STAGES,
+  isBikeTrick,
   sanitizePlayerName,
+  type MpBikeTrick,
+  type MpBikeTricksState,
   type MpBlitzNode,
   type MpFeedEvent,
   type MpGameMode,
@@ -174,6 +178,9 @@ export class ClassroomRoomEngine {
   private turfOwners: Partial<Record<DistrictId, MpTurfTeam>> = {};
   private stopThePress: MpStopThePressState | null = null;
   private soapbox: MpSoapboxState | null = null;
+  private bikeTricks: MpBikeTricksState | null = null;
+  private readonly lastTrickAt = new Map<string, number>();
+  private readonly trickPoseUntil = new Map<string, number>();
   private soapboxStageIdx = 0;
   private soapboxPoliceAnnounced = false;
   private readonly lastDeedAt = new Map<string, number>();
@@ -256,6 +263,8 @@ export class ClassroomRoomEngine {
       heading: Math.PI,
       speed: 0,
       vehicleKind: null,
+      trick: null,
+      trickAmount: 0,
       district: getDistrictAt(spawn.x, spawn.z),
       isBot: false,
       score: 0,
@@ -330,6 +339,8 @@ export class ClassroomRoomEngine {
       speed: number;
       vehicleKind: VehicleKind | null;
       district: DistrictId;
+      trick?: MpBikeTrick | null;
+      trickAmount?: number;
     },
   ): void {
     const p = this.players.get(id);
@@ -341,6 +352,23 @@ export class ClassroomRoomEngine {
     if (Number.isFinite(patch.speed)) p.speed = clamp(patch.speed, 0, 35);
     p.vehicleKind = patch.vehicleKind;
     p.district = getDistrictAt(p.x, p.z);
+    if (
+      this.mode === 'bike_tricks' &&
+      p.vehicleKind === 'bicycle' &&
+      isBikeTrick(patch.trick)
+    ) {
+      p.trick = patch.trick;
+      p.trickAmount = clamp(
+        typeof patch.trickAmount === 'number' && Number.isFinite(patch.trickAmount)
+          ? patch.trickAmount
+          : 1,
+        0,
+        1,
+      );
+    } else if (!p.isBot) {
+      p.trick = null;
+      p.trickAmount = 0;
+    }
   }
 
   customizePlayer(
@@ -386,6 +414,8 @@ export class ClassroomRoomEngine {
         heading: Math.random() * Math.PI * 2,
         speed: 0,
         vehicleKind: null,
+        trick: null,
+        trickAmount: 0,
         district: getDistrictAt(spawn.x, spawn.z),
         isBot: true,
         score: 0,
@@ -468,6 +498,9 @@ export class ClassroomRoomEngine {
     this.stopThePress = null;
     this.soapbox = null;
     this.soapboxPoliceAnnounced = false;
+    this.bikeTricks = null;
+    this.lastTrickAt.clear();
+    this.trickPoseUntil.clear();
     this.districtScores = emptyDistrictScores();
 
     // Reset per-round player stats
@@ -479,6 +512,8 @@ export class ClassroomRoomEngine {
       p.tags = 0;
       p.survivedSec = 0;
       p.chantText = '';
+      p.trick = null;
+      p.trickAmount = 0;
     }
 
     if (mode === 'free_roam') {
@@ -521,6 +556,11 @@ export class ClassroomRoomEngine {
 
     if (mode === 'king_of_soapbox') {
       this.setupKingOfSoapbox(runners);
+      return;
+    }
+
+    if (mode === 'bike_tricks') {
+      this.setupBikeTricks(runners);
     }
   }
 
@@ -609,6 +649,55 @@ export class ClassroomRoomEngine {
     }
   }
 
+  /**
+   * Score one completed bicycle trick.
+   * The pose itself arrives on `state`; this message is the scored landing.
+   */
+  handleTrick(id: string, kind: unknown, nowMs = this.nowMs, reportedSpeed?: number): void {
+    const p = this.players.get(id);
+    if (!p || !isBikeTrick(kind)) return;
+    if (this.mode !== 'bike_tricks' || this.phase !== 'active') return;
+    if (p.vehicleKind !== 'bicycle') return;
+
+    if (typeof reportedSpeed === 'number' && Number.isFinite(reportedSpeed)) {
+      p.speed = clamp(reportedSpeed, 0, 35);
+    }
+
+    const rule = BIKE_TRICK_RULES[kind];
+    if (p.speed < rule.minSpeed) return;
+
+    const stampKey = `${id}:${kind}`;
+    const prev = this.lastTrickAt.get(stampKey) ?? 0;
+    if (nowMs - prev < rule.cooldownMs) return;
+    this.lastTrickAt.set(stampKey, nowMs);
+
+    p.score += rule.points;
+    p.tags += 1;
+    p.chantText = rule.label;
+    p.lastChantAt = nowMs;
+    if (p.isBot) {
+      p.trick = kind;
+      p.trickAmount = 1;
+      this.trickPoseUntil.set(id, nowMs + 1000);
+    }
+
+    if (this.bikeTricks) {
+      if (kind === 'wheelie') this.bikeTricks.wheelies += 1;
+      else if (kind === 'spin') this.bikeTricks.spins += 1;
+      else if (kind === 'stoppie') this.bikeTricks.stoppies += 1;
+      else this.bikeTricks.hops += 1;
+      this.refreshBikeTrickLeader();
+    }
+
+    this.pushFeed(`🚲 ${p.name} lands a ${rule.label.replace('!', '')} (+${rule.points})`, 'score');
+    this.onEffect(id, { type: 'sfx', sfx: 'crowd_cheer' });
+    this.onEffect(id, {
+      type: 'toast',
+      text: `${rule.label} +${rule.points}`,
+      tone: 'support',
+    });
+  }
+
   handleDeed(id: string, kind: 'chalk' | 'leaflet', nowMs = this.nowMs): void {
     const p = this.players.get(id);
     if (!p) return;
@@ -634,11 +723,20 @@ export class ClassroomRoomEngine {
     this.nowMs = nowMs;
     if (safeDt <= 0) return;
 
-    // Expire old chant text after 2.6s
+    // Expire old chant text after 2.6s, and bot trick poses after their hold
     for (const p of this.players.values()) {
       if (p.chantText && nowMs - p.lastChantAt > 2600) {
         p.chantText = '';
       }
+    }
+    for (const [id, until] of this.trickPoseUntil) {
+      if (nowMs < until) continue;
+      const posed = this.players.get(id);
+      if (posed?.isBot) {
+        posed.trick = null;
+        posed.trickAmount = 0;
+      }
+      this.trickPoseUntil.delete(id);
     }
 
     // Simulate Classroom Bots
@@ -662,7 +760,9 @@ export class ClassroomRoomEngine {
                   ? 'STOP THE PRESS! Race to Market Square and grab the Golden Dispatch Bag!'
                   : this.mode === 'king_of_soapbox'
                     ? 'KING OF THE SOAPBOX! Hold the glowing stage and chant [Space] for bonus points!'
-                    : 'BLITZ STARTED! Race to the glowing rally beacons across all 6 districts!';
+                    : this.mode === 'bike_tricks'
+                      ? 'BIKE TRICKS! Hold [Shift] to wheelie, [C] for a 360, [Q] stoppie, [E] hop!'
+                      : 'BLITZ STARTED! Race to the glowing rally beacons across all 6 districts!';
         this.onEffect('all', {
           type: 'toast',
           text: startToast,
@@ -686,6 +786,8 @@ export class ClassroomRoomEngine {
       this.tickStopThePress(safeDt);
     } else if (this.mode === 'king_of_soapbox') {
       this.tickKingOfSoapbox(safeDt);
+    } else if (this.mode === 'bike_tricks') {
+      this.tickBikeTricks(safeDt);
     }
   }
 
@@ -711,6 +813,7 @@ export class ClassroomRoomEngine {
         : null,
       stopThePress: this.stopThePress ? { ...this.stopThePress } : null,
       soapbox: this.soapbox ? { ...this.soapbox } : null,
+      bikeTricks: this.bikeTricks ? { ...this.bikeTricks } : null,
       districtScores: { ...this.districtScores },
       feed: this.feed.map((f) => ({ ...f })),
       summary: this.summary
@@ -1515,6 +1618,59 @@ export class ClassroomRoomEngine {
     }
   }
 
+  private setupBikeTricks(runners: MpPlayerState[]): void {
+    this.phase = 'countdown';
+    this.countdownSec = COUNTDOWN_DURATION_SEC;
+    this.remainingSec = this.settings.roundDurationSec;
+    this.settings.vehiclePolicy = 'bicycles_only';
+    this.bikeTricks = {
+      wheelies: 0,
+      spins: 0,
+      stoppies: 0,
+      hops: 0,
+      leaderId: null,
+      leaderName: null,
+    };
+    for (const p of runners) {
+      if (p.isBot) p.vehicleKind = 'bicycle';
+    }
+    this.pushFeed('Safety Bicycle Display! Wheelies, 360s, stoppies and hops.', 'march');
+    this.onEffect('all', {
+      type: 'toast',
+      text: 'BIKE TRICKS! A Safety Bicycle is waiting. Shift wheelie, C for a 360, Q stoppie, E hop.',
+      tone: 'support',
+    });
+  }
+
+  private tickBikeTricks(dt: number): void {
+    this.remainingSec = Math.max(0, this.remainingSec - dt);
+    this.refreshBikeTrickLeader();
+    if (this.remainingSec <= 0) {
+      const top = [...this.getRunners()].sort((a, b) => b.score - a.score)[0];
+      this.finishCurrentRound(
+        top
+          ? `🚲 BICYCLE DISPLAY: ${top.name} (${top.score} pts)!`
+          : 'BICYCLE DISPLAY COMPLETE!',
+      );
+    }
+  }
+
+  private refreshBikeTrickLeader(): void {
+    const board = this.bikeTricks;
+    if (!board) return;
+    let leader: MpPlayerState | null = null;
+    for (const p of this.players.values()) {
+      if (!leader || p.score > leader.score) leader = p;
+    }
+    if (leader && leader.score > 0) {
+      board.leaderId = leader.id;
+      board.leaderName = leader.name;
+    } else {
+      board.leaderId = null;
+      board.leaderName = null;
+    }
+  }
+
   private finishCurrentRound(headline: string): void {
     this.phase = 'finished';
     this.remainingSec = 0;
@@ -1545,6 +1701,8 @@ export class ClassroomRoomEngine {
         statLabel = `Held ${Math.round(p.survivedSec)}s • ${p.tags} snatch${p.tags === 1 ? '' : 'es'} • ${p.score} pts`;
       } else if (this.mode === 'king_of_soapbox') {
         statLabel = `On Stage ${Math.round(p.survivedSec)}s • ${p.score} pts`;
+      } else if (this.mode === 'bike_tricks') {
+        statLabel = `${p.tags} trick${p.tags === 1 ? '' : 's'} • ${p.score} pts`;
       }
       return {
         id: p.id,
@@ -1567,7 +1725,9 @@ export class ClassroomRoomEngine {
               ? 'Fleet Press Extra Edition Dispatch Chase'
               : this.mode === 'king_of_soapbox'
                 ? 'Moving Crowd Rally Championship'
-                : 'Six-District Suffrage Campaign Blitz';
+                : this.mode === 'bike_tricks'
+                  ? 'Safety Bicycle Wheelies, 360s, Stoppies and Hops'
+                  : 'Six-District Suffrage Campaign Blitz';
 
     this.summary = {
       mode: this.mode,
@@ -1730,6 +1890,15 @@ export class ClassroomRoomEngine {
           mem.targetX = stp.x;
           mem.targetZ = stp.z;
         }
+      } else if (this.mode === 'bike_tricks' && this.phase === 'active') {
+        speed = 8.6;
+        bot.vehicleKind = 'bicycle';
+        if (mem.retargetTimer <= 0 || dist2D(bot.x, bot.z, mem.targetX, mem.targetZ) < 8) {
+          const pick = BLITZ_LOCATIONS[Math.floor(Math.random() * BLITZ_LOCATIONS.length)];
+          mem.targetX = pick.x + (Math.random() - 0.5) * 24;
+          mem.targetZ = pick.z + (Math.random() - 0.5) * 24;
+          mem.retargetTimer = 4 + Math.random() * 4;
+        }
       } else if (this.mode === 'king_of_soapbox' && this.soapbox && this.phase === 'active') {
         const sb = this.soapbox;
         const dToSb = dist2D(bot.x, bot.z, sb.x, sb.z);
@@ -1796,6 +1965,15 @@ export class ClassroomRoomEngine {
         bot.district = getDistrictAt(bot.x, bot.z);
       } else {
         bot.speed = 0;
+      }
+
+      if (this.mode === 'bike_tricks' && this.phase === 'active' && bot.vehicleKind === 'bicycle') {
+        if (bot.speed >= 4 && mem.chantTimer <= 0) {
+          const kinds: readonly MpBikeTrick[] = ['wheelie', 'spin', 'stoppie', 'hop'];
+          const kind = kinds[Math.abs(Math.floor(nowMs / 700 + bot.x)) % kinds.length];
+          this.handleTrick(bot.id, kind, nowMs, Math.max(bot.speed, 6));
+          mem.chantTimer = 2.4 + Math.random() * 2.2;
+        }
       }
     }
   }

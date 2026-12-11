@@ -24,6 +24,9 @@ export type TacticsPath = 'suffragist' | 'suffragette' | 'joint';
 export type CampaignProfile = 'suffragist' | 'balanced' | 'suffragette';
 export type AlertStars = 0 | 1 | 2 | 3 | 4 | 5;
 export type VehicleKind = 'bicycle' | 'motorcar' | 'delivery_van' | 'tram';
+
+/** Tricks a pupil can perform on a Safety Bicycle during the classroom parade. */
+export type BikeTrickKind = 'wheelie' | 'spin' | 'stoppie' | 'hop';
 export type RadioStation = 'march_of_women' | 'edwardian_ragtime' | 'city_ambience' | 'off';
 export type ScreenMode =
   | 'title'

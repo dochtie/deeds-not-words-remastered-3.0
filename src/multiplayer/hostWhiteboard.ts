@@ -261,6 +261,7 @@ export class HostWhiteboardController {
       { id: 'turf_war', icon: '🔴', tone: 'purple' },
       { id: 'stop_the_press', icon: '📰', tone: 'gold' },
       { id: 'king_of_soapbox', icon: '📣', tone: 'green' },
+      { id: 'bike_tricks', icon: '🚲', tone: 'gold' },
     ];
     for (const m of modes) {
       const btn = el(
@@ -468,6 +469,11 @@ export class HostWhiteboardController {
       } else if (snapshot.mode === 'king_of_soapbox' && snapshot.soapbox) {
         const sb = snapshot.soapbox;
         this.countsPillEl.textContent = `📣 ${sb.stageTitle}  •  Moves in ${Math.ceil(sb.relocateInSec)}s`;
+      } else if (snapshot.mode === 'bike_tricks' && snapshot.bikeTricks) {
+        const bt = snapshot.bikeTricks;
+        this.countsPillEl.textContent = bt.leaderName
+          ? `🚲 Leader: ${bt.leaderName}`
+          : '🚲 Safety Bicycle Display';
       } else {
         this.countsPillEl.textContent = `${total} Pupil${total === 1 ? '' : 's'} in City`;
       }
@@ -547,6 +553,18 @@ export class HostWhiteboardController {
           `</div>` +
           `<div class="dnw-host-bar"><div class="dnw-host-bar-fill" style="width:${pctTime}%"></div></div>` +
           `<div class="dnw-host-march-meters">${sb.policeConverging ? '👮 Constables converging on the Soapbox!' : `Leader: ${sb.leaderName ?? 'Nobody yet — rally inside!'}`}</div>`;
+      } else if (snapshot.mode === 'bike_tricks' && snapshot.bikeTricks) {
+        const bt = snapshot.bikeTricks;
+        this.marchPanelEl.hidden = false;
+        this.marchPanelEl.innerHTML =
+          `<h3 class="dnw-host-card-title">🚲 Safety Bicycle Display</h3>` +
+          `<div class="dnw-host-march-stats">` +
+          `<span>Wheelies: <strong>${bt.wheelies}</strong></span>` +
+          `<span>360s: <strong>${bt.spins}</strong></span>` +
+          `<span>Stoppies: <strong>${bt.stoppies}</strong></span>` +
+          `<span>Hops: <strong>${bt.hops}</strong></span>` +
+          `</div>` +
+          `<div class="dnw-host-march-meters">${bt.leaderName ? `Leader: ${bt.leaderName}` : 'Nobody has scored yet — ride and trick!'} • Shift wheelie, C 360, Q stoppie, E hop</div>`;
       } else {
         this.marchPanelEl.hidden = true;
       }

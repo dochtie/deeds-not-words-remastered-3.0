@@ -46,4 +46,5 @@ Production builds get the relay address from `.env.production` (`VITE_MP_SERVER_
 - **Turf War (*Suffragists vs. Suffragettes*)**: Automatically splits the class into Team Suffragist (Red) and Team Suffragette (Purple). Chalking (`[C]`), tossing flyers (`[G]`), and chanting (`[Space]`) capture all 6 districts in real time on the Whiteboard!
 - **Stop the Press! (*Golden Dispatch*)**: Grab the glowing Extra Edition Dispatch Bag in Market Square to score points every second—any classmate who catches you snatches it right off you!
 - **King of the Soapbox**: Hold the glowing Soapbox Stage and chant (`[Space]`) for bonus points before Constables converge and the stage leaps to a new district every 30 seconds!
+- **Safety Bicycle Display (*Bike Tricks*)**: Every pupil is lent a Safety Bicycle. Hold `[Shift]` to wheelie, tap `[C]` for a 360, `[Q]` for a stoppie, and `[E]` to hop. Tricks score only while riding fast enough, and the highest score at the bell wins!
 - **Host Whiteboard Mode**: Shows the full city live on your smartboard with a 1-click switch to **Fog-Free 3D City View** (`🎯 Action Cam`, `🏙 Overview`, or follow any pupil!).

@@ -161,6 +161,8 @@ interface RemoteAvatar {
   outfitStyle: OutfitStyle;
   sashColor: SashColor;
   vehicleKind: VehicleKind | null;
+  trick: MpPlayerState['trick'];
+  trickAmount: number;
   chantText: string;
 }
 
@@ -237,6 +239,8 @@ export class RemotePlayerRenderer {
       av.targetHeading = p.heading;
       av.speed = p.speed;
       av.vehicleKind = p.vehicleKind;
+      av.trick = p.trick;
+      av.trickAmount = p.trickAmount;
 
       const carriesBag = pressCarrierId !== null && p.id === pressCarrierId;
       // Update appearance if role, team, carrier status, name, or outfit changed
@@ -363,11 +367,21 @@ export class RemotePlayerRenderer {
       const isRiding = av.vehicleKind !== null;
 
       if (isRiding) {
-        av.bodyGroup.position.y = av.vehicleKind === 'bicycle' ? 0.35 : 0.45;
+        const onBike = av.vehicleKind === 'bicycle';
+        const amount = onBike ? av.trickAmount : 0;
+        const wheelie = onBike && av.trick === 'wheelie' ? 0.7 * amount : 0;
+        const stoppie = onBike && av.trick === 'stoppie' ? 0.5 * amount : 0;
+        const hop = onBike && (av.trick === 'hop' || av.trick === 'spin') ? 0.45 * amount : 0;
+        const pitch = wheelie - stoppie;
+        av.bikeProp.rotation.x = -pitch;
+        av.bikeProp.position.y = hop;
+        av.bodyGroup.rotation.order = 'YXZ';
+        av.bodyGroup.rotation.x = onBike ? 0.12 - pitch : 0;
+        av.bodyGroup.position.y = (onBike ? 0.35 : 0.45) + hop + Math.max(0, pitch) * 0.25;
         av.leftLeg.rotation.x = -0.35;
         av.rightLeg.rotation.x = 0.25;
-        av.leftArm.rotation.x = -0.5;
-        av.rightArm.rotation.x = -0.5;
+        av.leftArm.rotation.x = av.trick === 'spin' ? -0.2 : -0.5;
+        av.rightArm.rotation.x = av.trick === 'spin' ? -0.2 : -0.5;
       } else if (effectiveSpeed > 0.35) {
         av.walkPhase += safeDt * Math.min(effectiveSpeed, 14) * 1.9;
         const swing = Math.sin(av.walkPhase) * 0.6;
@@ -377,6 +391,9 @@ export class RemotePlayerRenderer {
         av.leftArm.rotation.x = -swing * 0.7;
         av.rightArm.rotation.x = av.placardGroup.visible ? -1.1 : swing * 0.7;
       } else {
+        av.bikeProp.rotation.x = 0;
+        av.bikeProp.position.y = 0;
+        av.bodyGroup.rotation.x = 0;
         av.bodyGroup.position.y = 0;
         av.leftLeg.rotation.x *= 0.85;
         av.rightLeg.rotation.x *= 0.85;
@@ -538,6 +555,8 @@ export class RemotePlayerRenderer {
       outfitStyle: p.outfitStyle,
       sashColor: p.sashColor,
       vehicleKind: p.vehicleKind,
+      trick: p.trick,
+      trickAmount: p.trickAmount,
       chantText: '',
     };
 

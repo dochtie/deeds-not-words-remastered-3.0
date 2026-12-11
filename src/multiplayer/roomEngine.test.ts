@@ -328,4 +328,87 @@ describe('ClassroomRoomEngine', () => {
     expect(stage2.stageNumber).toBe(2);
     expect(stage2.stageTitle).not.toBe(stage1.stageTitle);
   });
+
+  it('runs the Safety Bicycle Display: scores wheelies and 360s only on a moving bicycle', () => {
+    const { engine, hostId } = setupRoom();
+    const pupil = engine.joinPlayer({
+      name: 'Maisie',
+      isHost: false,
+      outfitStyle: 'blouse_boater',
+      sashColor: 'wspu_tricolour',
+    });
+
+    engine.startMode(hostId, 'bike_tricks', { roundDurationSec: 90 });
+    expect(engine.getSnapshot().settings.vehiclePolicy).toBe('bicycles_only');
+    expect(engine.getSnapshot().bikeTricks).toMatchObject({
+      wheelies: 0,
+      spins: 0,
+      stoppies: 0,
+      hops: 0,
+    });
+
+    for (let i = 0; i < 45; i += 1) {
+      engine.tick(0.1, 1000 + i * 100);
+    }
+    expect(engine.getSnapshot().phase).toBe('active');
+
+    engine.updatePlayerState(pupil.playerId, {
+      x: 10,
+      z: 12,
+      heading: 0.4,
+      speed: 2,
+      vehicleKind: null,
+      district: 'princes_parade',
+    });
+    engine.handleTrick(pupil.playerId, 'wheelie', 6000, 8);
+    expect(engine.getSnapshot().players.find((p) => p.id === pupil.playerId)?.score).toBe(0);
+
+    engine.updatePlayerState(pupil.playerId, {
+      x: 10,
+      z: 12,
+      heading: 0.4,
+      speed: 3,
+      vehicleKind: 'bicycle',
+      district: 'princes_parade',
+      trick: 'wheelie',
+      trickAmount: 0.4,
+    });
+    engine.handleTrick(pupil.playerId, 'wheelie', 6100, 3);
+    expect(engine.getSnapshot().players.find((p) => p.id === pupil.playerId)?.score).toBe(0);
+
+    engine.handleTrick(pupil.playerId, 'wheelie', 6200, 8);
+    const afterWheelie = engine.getSnapshot();
+    const rider = afterWheelie.players.find((p) => p.id === pupil.playerId);
+    expect(rider?.score).toBe(20);
+    expect(rider?.tags).toBe(1);
+    expect(rider?.chantText).toBe('WHEELIE!');
+    expect(rider?.trick).toBe('wheelie');
+    expect(afterWheelie.bikeTricks).toMatchObject({ wheelies: 1, leaderName: 'Maisie' });
+
+    engine.handleTrick(pupil.playerId, 'wheelie', 6800, 8);
+    expect(engine.getSnapshot().bikeTricks?.wheelies).toBe(1);
+
+    engine.handleTrick(pupil.playerId, 'spin', 8000, 6);
+    const afterSpin = engine.getSnapshot();
+    expect(afterSpin.bikeTricks?.spins).toBe(1);
+    expect(afterSpin.players.find((p) => p.id === pupil.playerId)?.score).toBe(55);
+
+    engine.handleTrick(pupil.playerId, 'stoppie', 9000, 5);
+    engine.handleTrick(pupil.playerId, 'hop', 9800, 4);
+    expect(engine.getSnapshot().bikeTricks).toMatchObject({
+      wheelies: 1,
+      spins: 1,
+      stoppies: 1,
+      hops: 1,
+    });
+    expect(engine.getSnapshot().players.find((p) => p.id === pupil.playerId)?.score).toBe(55 + 25 + 12);
+
+    for (let i = 0; i < 470; i += 1) {
+      engine.tick(0.2, 10000 + i * 200);
+    }
+    const finished = engine.getSnapshot();
+    expect(finished.phase).toBe('finished');
+    expect(finished.summary?.podium[0]?.name).toBe('Maisie');
+    expect(finished.summary?.podium[0]?.statLabel).toContain('4 tricks');
+  });
 });
