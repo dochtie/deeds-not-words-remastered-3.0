@@ -73,7 +73,7 @@ export function saveHostPassword(password: string): void {
  * The live server the game uses when nobody has typed one in.
  *
  * Production builds read VITE_MP_SERVER_URL from .env.production (the relay Worker in
- * worker/wrangler.jsonc, routed at beta.mrwilliams.co.uk/ws). A production build without
+ * worker/wrangler.jsonc, routed at deeds.mrwilliams.co.uk/ws). A production build without
  * it falls back to this page's own address (wss://<this host>/ws). In `vite dev` the
  * default is empty (Local Practice) unless VITE_MP_SERVER_URL is set.
  */
@@ -401,7 +401,7 @@ export class MultiplayerClient {
     const baseUrl = (opts.serverUrl ?? '').trim() || getDefaultServerUrl();
     if (!baseUrl) {
       this.callbacks.onError(
-        'No live server here. Open the game from beta.mrwilliams.co.uk, or switch to Local Practice / Multi-Tab mode!',
+        'No live server here. Open the game from deeds.mrwilliams.co.uk, or switch to Local Practice / Multi-Tab mode!',
       );
       return;
     }

@@ -2,7 +2,7 @@ name: Test DEEDS NOT WORDS 3.0
 
 # Deploying is done by Cloudflare, not GitHub:
 # the Cloudflare Pages project "deeds-not-words-3" is connected to this repo and builds
-# main to https://beta.mrwilliams.co.uk/ on every push (other branches get preview links).
+# main to https://deeds.mrwilliams.co.uk/ on every push (other branches get preview links).
 # Its build command (scripts/cloudflare-pages-build.sh) also deploys the multiplayer relay Worker.
 # This workflow only checks that tests and the build pass.
 

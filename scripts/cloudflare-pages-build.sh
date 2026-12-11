@@ -4,7 +4,7 @@
 # 1. Builds the game (Pages then publishes ./dist).
 # 2. Deploys the classroom multiplayer relay Worker (worker/wrangler.jsonc), so the game
 #    and the relay always ship together:
-#      - main:           `wrangler deploy` (live at beta.mrwilliams.co.uk/ws)
+#      - main:           `wrangler deploy` (live at deeds.mrwilliams.co.uk/ws)
 #      - other branches: `wrangler versions upload` (a preview version; live traffic is untouched)
 #    It uses RELAY_DEPLOY_TOKEN and CLOUDFLARE_ACCOUNT_ID, set in the Pages project's
 #    environment variables (the token is an encrypted secret there, never in the repo).
