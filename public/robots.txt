@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://deeds.mrwilliams.co.uk/sitemap.xml
