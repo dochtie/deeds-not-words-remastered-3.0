@@ -26,6 +26,13 @@ const CLASSROOM_OBJECT_NAME = 'classroom';
 /** Pause before answering a wrong host password, to slow down guessing. */
 const WRONG_PASSWORD_DELAY_MS = 1500;
 
+/** What a socket remembers across hibernation (kept with the socket by Cloudflare). */
+interface SocketAttachment {
+  roomCode: string;
+  playerId: string;
+  isHost: boolean;
+}
+
 interface AttachedClient {
   socket: WebSocket;
   playerId: string | null;
@@ -41,9 +48,12 @@ interface ClassGame {
   clients: Set<AttachedClient>;
   tickHandle: ReturnType<typeof setInterval> | null;
   lastTickMs: number;
-  /** Counts down while the game has no teacher connected. */
-  hostGoneTimer: ReturnType<typeof setTimeout> | null;
+  /** When the game ends if its teacher has not come back (an alarm checks it). */
+  hostGoneAt: number | null;
 }
+
+/** Told to a pupil whose game was lost while the relay restarted. */
+const GAME_LOST_MESSAGE = 'This class game has closed. Ask your teacher for a new Room Code.';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -93,13 +103,25 @@ export default {
   },
 };
 
+/**
+ * Runs every class game. Uses the WebSocket Hibernation API: Cloudflare holds the sockets, and
+ * this object can be put to sleep (and stop being billed for duration) whenever nothing is
+ * running. A live game ticks ten times a second, so it never sleeps mid-game; the object sleeps
+ * when only lobby sockets are open, or when no one is connected at all.
+ *
+ * Each joined socket carries a SocketAttachment, so after a wake-up the object knows who is who.
+ * Game engines live in memory only: if a wake-up finds a socket whose game is gone (the object
+ * was restarted, not just hibernated), that pupil is told the game closed and the socket is shut.
+ */
 export class ClassroomRoomDO {
+  private readonly ctx: DurableObjectState;
   private readonly env: Env;
   private readonly hostAttempts = new HostAttemptLimiter();
   private readonly games = new Map<string, ClassGame>();
   private readonly sockets = new Map<WebSocket, AttachedClient>();
 
-  constructor(_state: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: Env) {
+    this.ctx = ctx;
     this.env = env;
   }
 
@@ -112,37 +134,98 @@ export class ClassroomRoomDO {
     const pair = new WebSocketPair();
     const clientSocket = pair[0];
     const serverSocket = pair[1];
-    serverSocket.accept();
-
-    const meta: AttachedClient = {
-      socket: serverSocket,
-      playerId: null,
-      isHost: false,
-      game: null,
-    };
-    this.sockets.set(serverSocket, meta);
-
-    serverSocket.addEventListener('message', (event) => {
-      if (typeof event.data !== 'string') return;
-      let msg: ClientMessage;
-      try {
-        msg = JSON.parse(event.data) as ClientMessage;
-      } catch {
-        this.safeSend(serverSocket, { type: 'error', message: 'Invalid message format.' });
-        return;
-      }
-      if (msg.type === 'join') {
-        void this.handleJoin(meta, msg);
-      } else {
-        this.handleClientMessage(meta, msg);
-      }
-    });
-
-    const cleanup = () => this.detach(meta);
-    serverSocket.addEventListener('close', cleanup);
-    serverSocket.addEventListener('error', cleanup);
+    this.ctx.acceptWebSocket(serverSocket);
+    this.sockets.set(serverSocket, { socket: serverSocket, playerId: null, isHost: false, game: null });
 
     return new Response(null, { status: 101, webSocket: clientSocket });
+  }
+
+  // ==========================================================================
+  // Hibernation handlers
+  // ==========================================================================
+
+  async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    if (typeof data !== 'string') return;
+    const client = this.clientFor(ws);
+    if (!client) return;
+    let msg: ClientMessage;
+    try {
+      msg = JSON.parse(data) as ClientMessage;
+    } catch {
+      this.safeSend(ws, { type: 'error', message: 'Invalid message format.' });
+      return;
+    }
+    if (msg.type === 'join') {
+      await this.handleJoin(client, msg);
+    } else {
+      this.handleClientMessage(client, msg);
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    this.closeFromServer(ws, code, reason);
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    this.closeFromServer(ws, 1011, 'Socket error');
+  }
+
+  /** Ends any class game whose teacher has been gone past the grace time. */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    for (const game of [...this.games.values()]) {
+      if (game.hostGoneAt !== null && game.hostGoneAt <= now && game.engine.getHostCount() === 0) {
+        this.endGame(game, 'Your teacher has closed this class game. Thanks for playing!');
+      }
+    }
+    await this.scheduleAlarm();
+  }
+
+  /** A socket closed: drop its player, and finish the close handshake on our side. */
+  private closeFromServer(ws: WebSocket, code: number, reason: string): void {
+    const client = this.sockets.get(ws) ?? this.restoreClient(ws, false);
+    if (client) this.detach(client);
+    try {
+      // 1005/1006 are "no code" markers and cannot be sent back.
+      ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
+    } catch {
+      // Already closed
+    }
+  }
+
+  /**
+   * The client for this socket. After a wake-up the in-memory maps are empty, so rebuild the
+   * client from the socket's attachment. Returns null (and closes the socket) if its game is gone.
+   */
+  private clientFor(ws: WebSocket): AttachedClient | null {
+    return this.sockets.get(ws) ?? this.restoreClient(ws, true);
+  }
+
+  private restoreClient(ws: WebSocket, closeIfLost: boolean): AttachedClient | null {
+    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+    if (!attachment) {
+      // Opened but never joined: still in the lobby.
+      const client: AttachedClient = { socket: ws, playerId: null, isHost: false, game: null };
+      this.sockets.set(ws, client);
+      return client;
+    }
+    const game = this.games.get(attachment.roomCode);
+    if (!game || !game.engine.getPlayer(attachment.playerId)) {
+      if (closeIfLost) {
+        this.safeSend(ws, { type: 'error', message: GAME_LOST_MESSAGE });
+        this.closeSocket(ws, 'Class game ended');
+      }
+      return null;
+    }
+    const client: AttachedClient = {
+      socket: ws,
+      playerId: attachment.playerId,
+      isHost: attachment.isHost,
+      game,
+    };
+    this.sockets.set(ws, client);
+    game.clients.add(client);
+    return client;
   }
 
   // ==========================================================================
@@ -180,6 +263,7 @@ export class ClassroomRoomDO {
 
     if (decision.kind === 'reject') {
       this.safeSend(client.socket, { type: 'error', message: decision.message });
+      this.sockets.delete(client.socket);
       this.closeSocket(client.socket, 'Join refused');
       return;
     }
@@ -194,7 +278,7 @@ export class ClassroomRoomDO {
         clients: new Set(),
         tickHandle: null,
         lastTickMs: Date.now(),
-        hostGoneTimer: null,
+        hostGoneAt: null,
       };
       game = created;
       this.games.set(roomCode, game);
@@ -210,7 +294,15 @@ export class ClassroomRoomDO {
     client.isHost = joined.isHost;
     client.game = game;
     game.clients.add(client);
-    if (client.isHost) this.cancelHostGoneTimer(game);
+    client.socket.serializeAttachment({
+      roomCode: game.roomCode,
+      playerId: joined.playerId,
+      isHost: joined.isHost,
+    } satisfies SocketAttachment);
+    if (client.isHost && game.hostGoneAt !== null) {
+      game.hostGoneAt = null;
+      await this.scheduleAlarm();
+    }
     this.ensureTickRunning(game);
 
     this.safeSend(client.socket, {
@@ -243,13 +335,9 @@ export class ClassroomRoomDO {
 
   /** The teacher left: end the game (and free its slot) unless they come back soon. */
   private startHostGoneTimer(game: ClassGame): void {
-    if (game.hostGoneTimer !== null) return;
-    game.hostGoneTimer = setTimeout(() => {
-      game.hostGoneTimer = null;
-      if (this.games.get(game.roomCode) === game && game.engine.getHostCount() === 0) {
-        this.endGame(game, 'Your teacher has closed this class game. Thanks for playing!');
-      }
-    }, this.hostGraceMs());
+    if (game.hostGoneAt !== null) return;
+    game.hostGoneAt = Date.now() + this.hostGraceMs();
+    void this.scheduleAlarm();
   }
 
   private hostGraceMs(): number {
@@ -257,17 +345,24 @@ export class ClassroomRoomDO {
     return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : HOST_GRACE_MS;
   }
 
-  private cancelHostGoneTimer(game: ClassGame): void {
-    if (game.hostGoneTimer !== null) {
-      clearTimeout(game.hostGoneTimer);
-      game.hostGoneTimer = null;
+  /** Books one alarm for the earliest teacher deadline, or clears it if there is none. */
+  private async scheduleAlarm(): Promise<void> {
+    let earliest: number | null = null;
+    for (const game of this.games.values()) {
+      if (game.hostGoneAt !== null && (earliest === null || game.hostGoneAt < earliest)) {
+        earliest = game.hostGoneAt;
+      }
     }
+    if (earliest === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(earliest);
   }
 
   /** Ends a game, telling anyone still in it why, and frees its slot. */
   private endGame(game: ClassGame, message: string | null): void {
     if (this.games.get(game.roomCode) === game) this.games.delete(game.roomCode);
-    this.cancelHostGoneTimer(game);
+    const hadDeadline = game.hostGoneAt !== null;
+    game.hostGoneAt = null;
+    if (hadDeadline) void this.scheduleAlarm();
     this.stopTick(game);
     for (const c of [...game.clients]) {
       c.game = null;
