@@ -8,6 +8,10 @@ import type { GraphicsQuality } from '../types/game';
  * - 'auto'   : starts sharp and steps the render resolution down when the frame rate
  *              drops below ~40 fps, and back up again when there is plenty of headroom.
  *              Outlines switch off automatically at the lowest step.
+ *
+ * `richShading` (shadows, reflections & bumpy normal-mapped stone) is on for 'sharp' and for
+ * 'auto' at its starting step. The first slowdown in 'auto' switches it off, because on
+ * Chromebook GPUs it costs more per pixel than anything else; 'smooth' never uses it.
  */
 
 export const AUTO_PIXEL_RATIO_STEPS: readonly number[] = [1.5, 1.25, 1.0, 0.85, 0.75];
@@ -21,6 +25,7 @@ const STEP_UP_LOCKOUT_SEC = 30;
 export interface QualityState {
   pixelRatio: number;
   outlines: boolean;
+  richShading: boolean;
 }
 
 export class QualityManager {
@@ -62,12 +67,16 @@ export class QualityManager {
   /** Current state (pixel ratio & outlines) for the active mode and level. */
   getState(): QualityState {
     const maxRatio = Math.min(this.deviceRatio, 1.5);
-    if (this.mode === 'sharp') return { pixelRatio: maxRatio, outlines: true };
+    if (this.mode === 'sharp') return { pixelRatio: maxRatio, outlines: true, richShading: true };
     if (this.mode === 'smooth') {
-      return { pixelRatio: Math.min(maxRatio, SMOOTH_PIXEL_RATIO), outlines: false };
+      return { pixelRatio: Math.min(maxRatio, SMOOTH_PIXEL_RATIO), outlines: false, richShading: false };
     }
     const ratio = Math.min(maxRatio, AUTO_PIXEL_RATIO_STEPS[this.level]);
-    return { pixelRatio: ratio, outlines: this.level < AUTO_PIXEL_RATIO_STEPS.length - 1 };
+    return {
+      pixelRatio: ratio,
+      outlines: this.level < AUTO_PIXEL_RATIO_STEPS.length - 1,
+      richShading: this.level <= this.firstUsableLevel(),
+    };
   }
 
   /** Feed one gameplay frame time (ms). Only meaningful while the 3D city is animating. */
@@ -118,7 +127,8 @@ export class QualityManager {
     if (
       this.lastState &&
       this.lastState.pixelRatio === state.pixelRatio &&
-      this.lastState.outlines === state.outlines
+      this.lastState.outlines === state.outlines &&
+      this.lastState.richShading === state.richShading
     ) {
       return;
     }

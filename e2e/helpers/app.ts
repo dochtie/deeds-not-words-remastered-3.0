@@ -357,10 +357,20 @@ export function attachDiagnostics(page: Page): DiagnosticsCollector {
     }
   };
 
+  // When the page reloads (e.g. gotoApp's clearSave), the browser cancels downloads still in
+  // flight, such as the larger 3D models streaming in. Those cancellations are not failures.
+  let lastNavigationAt = 0;
+  const onNavigationRequest = (req: Request) => {
+    if (req.isNavigationRequest() && req.frame() === page.mainFrame()) lastNavigationAt = Date.now();
+  };
+
   const onRequestFailed = (req: Request) => {
     const failureText = req.failure()?.errorText ?? 'unknown failure';
     // Ignore benign browser-aborted navigations on reload/close
     if (failureText === 'net::ERR_ABORTED' && req.isNavigationRequest()) {
+      return;
+    }
+    if (failureText === 'net::ERR_ABORTED' && Date.now() - lastNavigationAt < 1500) {
       return;
     }
     failedRequests.push({
@@ -392,6 +402,7 @@ export function attachDiagnostics(page: Page): DiagnosticsCollector {
 
   page.on('console', onConsole);
   page.on('pageerror', onPageError);
+  page.on('request', onNavigationRequest);
   page.on('request', onRequest);
   page.on('requestfailed', onRequestFailed);
   page.on('response', onResponse);
@@ -414,6 +425,7 @@ export function attachDiagnostics(page: Page): DiagnosticsCollector {
     detach() {
       page.off('console', onConsole);
       page.off('pageerror', onPageError);
+      page.off('request', onNavigationRequest);
       page.off('request', onRequest);
       page.off('requestfailed', onRequestFailed);
       page.off('response', onResponse);

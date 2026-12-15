@@ -359,8 +359,13 @@ const NEAR_CLUTTER = 80;
 /** Full detail (flowers, small trims, ink outline) inside this distance; the cheaper model beyond. */
 const NEAR_DETAIL = 38;
 
-export function createFurnitureMaterial(): THREE.MeshLambertMaterial {
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+export function createFurnitureMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.78,
+    metalness: 0.06,
+    envMapIntensity: 0.85,
+  });
   const uTime = { value: 0 };
   mat.userData.uTime = uTime;
   mat.onBeforeCompile = (shader) => {
@@ -390,9 +395,13 @@ if ( aProp.y > 0.0 ) {
       );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vGlow;')
-      .replace('#include <opaque_fragment>', 'outgoingLight = mix( outgoingLight, diffuseColor.rgb, vGlow );\n#include <opaque_fragment>');
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += diffuseColor.rgb * vGlow * 1.35;`,
+      );
   };
-  mat.customProgramCacheKey = () => 'storybook_furniture';
+  mat.customProgramCacheKey = () => 'storybook_furniture_pbr_v2';
   return mat;
 }
 
@@ -411,6 +420,8 @@ export function createStreetFurniture(placements: readonly FurniturePlacement[])
   const mesh = new THREE.BatchedMesh(Math.max(1, placements.length), Math.max(3, verts), 0, material);
   mesh.name = 'street_furniture';
   mesh.sortObjects = false; // opaque: sorting costs CPU and buys nothing
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   const geoIds = new Map<FurnitureKind, [number, number]>();
   for (const [k, [near, far]] of geos) geoIds.set(k, [mesh.addGeometry(near), mesh.addGeometry(far)]);
 
