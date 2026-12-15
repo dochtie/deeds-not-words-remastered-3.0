@@ -775,7 +775,7 @@ const RIG_FRAGMENT_MAP = /* glsl */ `
 
 let sharedGeometry: THREE.BufferGeometry | null = null;
 let sharedAtlas: THREE.Texture | null = null;
-let sharedMaterial: THREE.MeshLambertMaterial | null = null;
+let sharedMaterial: THREE.MeshStandardMaterial | null = null;
 const outlineMaterials = new Map<number, THREE.MeshBasicMaterial>();
 
 function getAtlas(): THREE.Texture {
@@ -786,9 +786,14 @@ function getAtlas(): THREE.Texture {
   return sharedAtlas;
 }
 
-function getCharacterMaterial(): THREE.MeshLambertMaterial {
+function getCharacterMaterial(): THREE.MeshStandardMaterial {
   if (sharedMaterial) return sharedMaterial;
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.72,
+    metalness: 0.04,
+    envMapIntensity: 0.78,
+  });
   const uniforms = { uCharAtlas: { value: getAtlas() } };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -801,7 +806,7 @@ function getCharacterMaterial(): THREE.MeshLambertMaterial {
       .replace('#include <common>', `#include <common>\n${RIG_FRAGMENT_HEADER}`)
       .replace('#include <map_fragment>', RIG_FRAGMENT_MAP);
   };
-  mat.customProgramCacheKey = () => 'storybook-character';
+  mat.customProgramCacheKey = () => 'storybook-character-pbr-v2';
   sharedMaterial = mat;
   return mat;
 }
@@ -900,6 +905,8 @@ export class CharacterCrowd {
     this.mesh = new THREE.InstancedMesh(geo, getCharacterMaterial(), capacity);
     this.mesh.name = opts.name ?? 'storybook_characters';
     this.mesh.frustumCulled = false;
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.count = 0;
 

@@ -36,8 +36,10 @@ import { POSTCARDS } from './data/postcards';
 import { GameStore } from './state/store';
 import { MissionDirector } from './core/missionDirector';
 
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createProceduralTextures } from './world/textures';
-import { PaintedTextures } from './world/paintedTextures';
+import { PaintedTextures, setTextureMaxAnisotropy } from './world/paintedTextures';
+import { preloadCityModels } from './world/landmarkModels';
 import { buildEdwardianCity } from './world/cityBuilder';
 import { createWorldMarkers } from './world/markers';
 import { ParticleSystem } from './world/particles';
@@ -214,14 +216,36 @@ function bootstrap(): void {
   soundEngine.setMuted(initialState.accessibility.muted);
   soundEngine.setStation(initialState.radioStation);
 
-  // 2. Three.js Scene, Camera & Chromebook-Safe WebGLRenderer
+  // 2. Three.js Scene, Camera & Physically-Based WebGLRenderer (GPU + Software-WebGL Safe)
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xe8d5b5);
-  scene.fog = new THREE.Fog(0xe8d5b5, 110, 290);
+  // Distance haze: starts well beyond the street you stand in and only thickens near the
+  // far plane (340 m), so the city reads clearly while its far edge still melts away.
+  const FOG_NEAR = 165;
+  const FOG_FAR = 335;
+  scene.fog = new THREE.Fog(0xe8d5b5, FOG_NEAR, FOG_FAR);
 
   const initWidth = Math.max(1, canvasWrap.clientWidth || window.innerWidth || 1280);
   const initHeight = Math.max(1, canvasWrap.clientHeight || window.innerHeight || 720);
   const camera = new THREE.PerspectiveCamera(58, initWidth / initHeight, 0.5, 340);
+
+  // Detect software WebGL (SwiftShader / llvmpipe) up-front so antialiasing, shadowMap,
+  // pixelRatio, and frame pacing can adapt without changing any scene content or lighting.
+  let isSoftwareGl = false;
+  try {
+    const probeCanvas = document.createElement('canvas');
+    const probeGl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+    if (probeGl) {
+      const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
+      const rendererStr = dbg
+        ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '')
+        : String(probeGl.getParameter(probeGl.RENDERER) ?? '');
+      isSoftwareGl = /SwiftShader|llvmpipe|Software/i.test(rendererStr);
+      probeGl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch {
+    isSoftwareGl = false;
+  }
 
   let renderer: THREE.WebGLRenderer | null = null;
   let canvasEl: HTMLCanvasElement;
@@ -229,13 +253,31 @@ function bootstrap(): void {
 
   try {
     renderer = new THREE.WebGLRenderer({
-      antialias: false,
+      antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    renderer.shadowMap.enabled = false;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.96;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setSize(initWidth, initHeight, false);
+
+    // Anisotropic texture filtering for sharp cobblestones & architectural masonry at glancing angles
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    setTextureMaxAnisotropy(isSoftwareGl ? 2 : Math.min(8, maxAniso));
+
+    // Image-Based Lighting (RoomEnvironment PMREM) for authentic brass, glass, lacquer & stone reflections
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envRT.texture;
+      scene.environmentIntensity = 0.62;
+      pmrem.dispose();
+    } catch {
+      // Continue with direct Hemisphere + Directional lighting if PMREM is unavailable
+    }
 
     canvasEl = renderer.domElement;
     canvasEl.setAttribute('data-testid', 'game-canvas');
@@ -253,8 +295,11 @@ function bootstrap(): void {
     webglOk = false;
   }
 
+  // Kick off background loading of Sketchfab architectural & vehicle GLBs immediately
+  preloadCityModels();
+
   // 3. Build 3D World (M2) & Entities (M3)
-  // Note: city.root already contains golden-hour HemisphereLight + DirectionalLight
+  // Note: city.root already contains golden-hour HemisphereLight + shadow-casting Sun + Sky Rim lights
   const textures = createProceduralTextures();
   const painted = new PaintedTextures();
   const city = buildEdwardianCity(CITY_LAYOUT, textures, painted);
@@ -277,9 +322,18 @@ function bootstrap(): void {
     npcs.root,
   );
 
-  // Dev server only: lets tools/preview scripts inspect the scene (draw-call audits)
+  // Dev server only: lets tools/preview scripts inspect the scene (draw-call audits & camera inspection)
   if (import.meta.env.DEV) {
-    (window as unknown as Record<string, unknown>).__dnwDebug = { scene, camera, getRenderer: () => renderer };
+    (window as unknown as Record<string, unknown>).__dnwDebug = {
+      scene,
+      camera,
+      player,
+      vehicles,
+      city,
+      interiors,
+      getRenderer: () => renderer,
+      isSoftwareGl,
+    };
   }
 
   const timingBar = new TimingBarOverlay(document.getElementById('app') ?? document.body);
@@ -360,6 +414,39 @@ function bootstrap(): void {
   let pedestrianSafetyCooldown = 0;
   let recklessDrivingCount = 0;
 
+  // Rich shading (sun shadows, image-based reflections, normal & roughness maps) costs the most
+  // per pixel on Chromebook GPUs, so the quality manager can switch it off as a whole.
+  let richShadingOn: boolean | null = null;
+  let richEnvironment: THREE.Texture | null = scene.environment;
+  const applyShadingTier = (rich: boolean): void => {
+    if (rich === richShadingOn) return;
+    richShadingOn = rich;
+    if (scene.environment) richEnvironment = scene.environment;
+    scene.environment = rich ? richEnvironment : null;
+    if (renderer) renderer.shadowMap.enabled = rich;
+    scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        const std = mat as THREE.MeshStandardMaterial;
+        if (!std.isMeshStandardMaterial) continue;
+        const ud = std.userData as { richNormal?: THREE.Texture | null; richRough?: THREE.Texture | null };
+        if (rich) {
+          if (ud.richNormal !== undefined) std.normalMap = ud.richNormal;
+          if (ud.richRough !== undefined) std.roughnessMap = ud.richRough;
+        } else {
+          if (std.normalMap) ud.richNormal = std.normalMap;
+          if (std.roughnessMap) ud.richRough = std.roughnessMap;
+          std.normalMap = null;
+          std.roughnessMap = null;
+        }
+        std.needsUpdate = true;
+      }
+    });
+    needsStaticRender = true;
+  };
+
   // v2.2 Chromebook graphics quality (adaptive resolution + outline toggle)
   const readCanvasSize = (): { w: number; h: number } => ({
     w: Math.max(1, canvasWrap.clientWidth || window.innerWidth || 1280),
@@ -367,25 +454,29 @@ function bootstrap(): void {
   });
   const quality = new QualityManager(
     initialState.accessibility.graphicsQuality ?? 'auto',
-    window.devicePixelRatio || 1,
+    isSoftwareGl ? 1 : window.devicePixelRatio || 1,
     (q) => {
       setOutlinesEnabled(q.outlines);
+      applyShadingTier(q.richShading && !isSoftwareGl);
       if (renderer) {
         const { w, h } = readCanvasSize();
-        renderer.setPixelRatio(q.pixelRatio);
+        renderer.setPixelRatio(isSoftwareGl ? 1 : q.pixelRatio);
         renderer.setSize(w, h, false);
       }
       needsStaticRender = true;
     },
   );
 
-  /** Single render entry point: keeps the sky dome on the camera & outlines in sync. */
+  let renderedThisTick = false;
+
+  /** Single render entry point: keeps the sky dome & shadow frustum on the camera & outlines in sync. */
   const renderFrame = (): void => {
     if (!renderer || !webglOk) return;
     city.followCamera(camera.position);
     syncOutlineVisibility();
     renderer.render(scene, camera);
     lastDrawCalls = renderer.info.render.calls;
+    renderedThisTick = true;
   };
 
   /**
@@ -393,7 +484,7 @@ function bootstrap(): void {
    * play do not stutter on Chromebooks. Hidden objects are shown just for the compile step.
    */
   const precompileShaders = (): void => {
-    if (shadersPrecompiled || !renderer || !webglOk) return;
+    if (shadersPrecompiled || isSoftwareGl || !renderer || !webglOk) return;
     shadersPrecompiled = true;
     const shown: THREE.Object3D[] = [];
     const reveal = (root: THREE.Object3D): void => {
@@ -623,6 +714,7 @@ function bootstrap(): void {
     const cfg = interiors.enter(sceneId);
     scene.background = new THREE.Color(cfg.backgroundColor);
     scene.fog = null;
+    scene.environmentIntensity = 0.42;
 
     player.setVisible(true);
     player.teleport(cfg.spawnPos, cfg.spawnHeading);
@@ -642,7 +734,8 @@ function bootstrap(): void {
     markers.root.visible = true;
     particles.root.visible = true;
 
-    scene.fog = new THREE.Fog(city.getFogColor().getHex(), 110, 290);
+    scene.fog = new THREE.Fog(city.getFogColor().getHex(), FOG_NEAR, FOG_FAR);
+    scene.environmentIntensity = 0.62;
     const activeMission = director.getActiveMission();
     city.setAtmosphere(activeMission?.atmosphere ?? 'golden_hour', scene);
     soundEngine.playSfx('door_open');
@@ -1109,7 +1202,7 @@ function bootstrap(): void {
       }
     } else {
       if (interiors.getActiveId() === null && scene.fog === null) {
-        scene.fog = new THREE.Fog(city.getFogColor().getHex(), 110, 290);
+        scene.fog = new THREE.Fog(city.getFogColor().getHex(), FOG_NEAR, FOG_FAR);
       }
       if (camera.far !== 340) {
         camera.far = 340;
@@ -1537,17 +1630,33 @@ function bootstrap(): void {
     needsStaticRender = true;
   });
 
-  // Initial sync & Title screen mount (or auto-open Classroom Multiplayer if ?room=XXXX is in URL)
+  // Initial sync & Title screen mount (or ?room=XXXX / ?autostart=1)
   syncWorldMarkers();
-  const urlRoomParam = normalizeRoomCode(
-    new URLSearchParams(window.location.search).get('room') ?? '',
-  );
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlRoomParam = normalizeRoomCode(urlParams.get('room') ?? '');
   if (urlRoomParam.length >= 3) {
     openMultiplayerLobby(urlRoomParam);
+  } else if (urlParams.get('autostart') === '1') {
+    modals.hideAll();
+    store.setScreen('playing');
   } else {
     modals.showTitle(store.getState(), store.hasExistingSave());
   }
   hud.update(store.getState(), null, null, 0);
+
+  if (import.meta.env.DEV) {
+    const dbg = (window as unknown as Record<string, Record<string, unknown>>).__dnwDebug;
+    if (dbg) {
+      dbg.enterIndoorRoom = enterIndoorRoom;
+      dbg.exitIndoorRoom = exitIndoorRoom;
+      dbg.teleport = (x: number, z: number, heading = 0) => {
+        if (interiors.getActiveId() !== null) exitIndoorRoom(false);
+        exitVehicleCleanly();
+        player.teleport({ x, z }, heading);
+        store.setLocationContext(getDistrictAt(x, z), false);
+      };
+    }
+  }
 
   // 9. Contextual Interaction Prompt Helper
   const updateInteractionPrompt = (
@@ -1816,9 +1925,31 @@ function bootstrap(): void {
     return null;
   };
 
+  // Software-WebGL frame pacing: wait for the current WebGL2 draw to complete plus a short
+  // breathing pause so CPU renderers (SwiftShader) stay responsive to UI & automation input.
+  const afterSoftwareDraw = (cb: () => void): void => {
+    const gl = renderer?.getContext() as WebGL2RenderingContext | null;
+    const sync = gl && 'fenceSync' in gl ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+    if (!sync || !gl) {
+      window.setTimeout(cb, 16);
+      return;
+    }
+    gl.flush();
+    const poll = (): void => {
+      const status = gl.clientWaitSync(sync, 0, 0);
+      if (status === gl.TIMEOUT_EXPIRED) {
+        window.setTimeout(poll, 16);
+      } else {
+        gl.deleteSync(sync);
+        window.setTimeout(cb, 16);
+      }
+    };
+    window.setTimeout(poll, 0);
+  };
+
   // 10. Main Fixed-Step Clamped Animation Loop
-  const tick = (now: number): void => {
-    requestAnimationFrame(tick);
+  const tickBody = (now: number): void => {
+    renderedThisTick = false;
 
     const rawDt = (now - lastFrameTime) / 1000;
     lastFrameTime = now;
@@ -3119,8 +3250,22 @@ function bootstrap(): void {
 
     // Render 3D WebGL Frame
     renderFrame();
-    if (store.getState().screen === 'playing') {
+    if (store.getState().screen === 'playing' && !isSoftwareGl) {
       quality.sample(rawDt * 1000, dt);
+    }
+  };
+
+  const tick = (now: number): void => {
+    try {
+      tickBody(now);
+    } finally {
+      if (isSoftwareGl && renderedThisTick) {
+        afterSoftwareDraw(() => requestAnimationFrame(tick));
+      } else if (isSoftwareGl) {
+        window.setTimeout(() => requestAnimationFrame(tick), 60);
+      } else {
+        requestAnimationFrame(tick);
+      }
     }
   };
 

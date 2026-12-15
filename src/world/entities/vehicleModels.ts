@@ -430,23 +430,41 @@ export function buildBlackMariaGeometry(): THREE.BufferGeometry {
 // ---- Material ----------------------------------------------------------------------------
 
 /**
- * Vertex-coloured Lambert for every vehicle body. When an InstancedMesh has instance
- * colours, they tint only the panels marked as paint (aPaint = 1), so brass, glass,
- * leather and tyres keep their own colours on every car.
+ * PBR coachwork material for every vehicle body. Painted panels (`aPaint = 1`)
+ * take per-instance lacquer colour with glossy specular reflections, while
+ * brass, leather, timber, and rubber keep their own calibrated sheen.
  */
-export function createVehicleMaterial(): THREE.MeshLambertMaterial {
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+export function createVehicleMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.44,
+    metalness: 0.18,
+    envMapIntensity: 1.15,
+  });
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aPaint;')
+      .replace('#include <common>', '#include <common>\nattribute float aPaint;\nvarying float vPaintFlag;')
       .replace(
         '#include <color_vertex>',
         `#include <color_vertex>
+vPaintFlag = aPaint;
 #ifdef USE_INSTANCING_COLOR
   vColor.xyz = color.xyz * mix( vec3( 1.0 ), instanceColor.xyz, aPaint );
 #endif`,
       );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vPaintFlag;')
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(0.46, 0.24, vPaintFlag);`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(0.18, 0.28, vPaintFlag);`,
+      );
   };
-  mat.customProgramCacheKey = () => 'storybook_vehicle_paint';
+  mat.customProgramCacheKey = () => 'storybook_vehicle_paint_pbr_v2';
   return mat;
 }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { IndoorSceneId, Vec2 } from '../types/game';
 import { PaintedTextures, paintedTileSize, type PaintedName } from './paintedTextures';
+import { mountSketchfabModel } from './landmarkModels';
 import { CharacterCrowd } from './entities/storybookCharacter';
 import { mpLook, SPEAKER_LOOK } from './entities/characterLooks';
 
@@ -316,7 +317,7 @@ export class IndoorSceneManager {
 
   private activeId: IndoorSceneId | null = null;
   private readonly rooms = new Map<IndoorSceneId, THREE.Group>();
-  private readonly sharedMat: THREE.MeshLambertMaterial;
+  private readonly sharedMat: THREE.MeshStandardMaterial;
   private readonly ringMat: THREE.MeshBasicMaterial;
   private readonly exitRingMat: THREE.MeshBasicMaterial;
   private readonly animatedParts: { obj: THREE.Object3D; kind: 'roller' | 'ring' }[] = [];
@@ -324,7 +325,7 @@ export class IndoorSceneManager {
   private chamberCrowd: CharacterCrowd | null = null;
   private readonly chamberFigures: ChamberFigure[] = [];
   private animTime = 0;
-  private readonly paintedMats = new Map<PaintedName, THREE.MeshLambertMaterial>();
+  private readonly paintedMats = new Map<PaintedName, THREE.MeshStandardMaterial>();
 
   /**
    * painted: the remaster's painted texture set. Rooms are built on first entry, so their
@@ -335,13 +336,22 @@ export class IndoorSceneManager {
     this.root.name = 'edwardian_interiors_root';
     this.root.visible = false;
 
-    // Warm indoor Edwardian chandelier / gaslight illumination
-    const hemi = new THREE.HemisphereLight('#ffe7c2', '#4a3525', 1.15);
-    const key = new THREE.DirectionalLight('#ffd794', 0.95);
-    key.position.set(6, 14, 8);
-    this.root.add(hemi, key);
+    // Warm indoor Edwardian chandelier / gaslight illumination (balanced without wall glare hotspots)
+    const hemi = new THREE.HemisphereLight('#ffebd0', '#4f3828', 0.95);
+    const key = new THREE.DirectionalLight('#ffd798', 1.15);
+    key.position.set(5, 10, 9);
+    const frontGaslight = new THREE.PointLight('#ffcc80', 11, 24, 1.8);
+    frontGaslight.position.set(0, 4.4, 2.0);
+    const sideAccent = new THREE.PointLight('#ffdfaa', 6.5, 20, 1.8);
+    sideAccent.position.set(-4.2, 3.8, -0.5);
+    this.root.add(hemi, key, frontGaslight, sideAccent);
 
-    this.sharedMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.sharedMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.62,
+      metalness: 0.08,
+      envMapIntensity: 0.85,
+    });
     this.ringMat = new THREE.MeshBasicMaterial({
       color: 0xf4c44e,
       transparent: true,
@@ -486,13 +496,13 @@ export class IndoorSceneManager {
       });
       let mat = this.paintedMats.get(name);
       if (!mat) {
-        mat = new THREE.MeshLambertMaterial({ map: this.painted.get(name) });
-        // The painted ashlar averages a strong yellow: bring it back to cool grey stone
+        mat = this.painted.createPbrMaterial(name, { normalScale: 0.9, envMapIntensity: 0.85 });
         if (name === 'ashlar_plain') mat.color.setRGB(0.8, 0.92, 1.75);
         this.paintedMats.set(name, mat);
       }
       const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
       mesh.name = `interior_${name}`;
+      mesh.receiveShadow = true;
       geos.forEach((g) => g.dispose());
       parent.add(mesh);
     }
@@ -664,19 +674,9 @@ export class IndoorSceneManager {
       boxPart(0.5, 6.2, 14, 7.8, 3.1, 0.3, BRICK),
       boxPart(16, 0.4, 14.5, 0, 6.3, 0.3, 0x3b2c26),
 
-      // Heavy Cast-Iron Victorian Rotary Printing Press (center-north at z = -2.2)
-      boxPart(4.2, 0.45, 2.6, 0, 0.22, -2.2, IRON),
-      boxPart(0.45, 2.6, 2.2, -1.7, 1.5, -2.2, IRON),
-      boxPart(0.45, 2.6, 2.2, 1.7, 1.5, -2.2, IRON),
-      boxPart(3.8, 0.35, 1.8, 0, 2.75, -2.2, IRON),
-      boxPart(3.4, 0.14, 1.4, 0, 1.1, -0.6, WOOD), // Paper feed tray
-      boxPart(2.8, 0.12, 1.1, 0, 1.22, -0.6, PAPER), // Fresh printed sheets!
-      cylPart(0.12, 0.12, 1.6, 8, 2.25, 1.7, -1.6, BRASS), // Iron press lever!
-      boxPart(0.32, 0.32, 0.32, 2.25, 2.5, -1.6, PURPLE),
-
       // Typesetting Copper-Plate Workbench (left wall)
       boxPart(2.2, 1.05, 5.4, -5.8, 0.52, -1.5, WOOD),
-      boxPart(1.1, 0.1, 1.4, -5.6, 1.1, -2.5, BRASS), // Gleaming copper plates!
+      boxPart(1.1, 0.1, 1.4, -5.6, 1.1, -2.5, BRASS),
       boxPart(1.1, 0.1, 1.4, -5.6, 1.1, -0.5, BRASS),
 
       // Towering Stacks of Votes for Women Newspapers (right wall)
@@ -705,7 +705,41 @@ export class IndoorSceneManager {
 
     g.add(new THREE.Mesh(mergeColoredParts(parts), this.sharedMat));
 
-    // Painted flagstones and old cellar brick
+    // Procedural fallback press (hidden cleanly once Sketchfab printing_press.glb mounts)
+    const fallbackPress = new THREE.Group();
+    const fallbackParts = [
+      boxPart(4.2, 0.45, 2.6, 0, 0.22, -2.2, IRON),
+      boxPart(0.45, 2.6, 2.2, -1.7, 1.5, -2.2, IRON),
+      boxPart(0.45, 2.6, 2.2, 1.7, 1.5, -2.2, IRON),
+      boxPart(3.8, 0.35, 1.8, 0, 2.75, -2.2, IRON),
+      boxPart(3.4, 0.14, 1.4, 0, 1.1, -0.6, WOOD),
+      boxPart(2.8, 0.12, 1.1, 0, 1.22, -0.6, PAPER),
+    ];
+    fallbackPress.add(new THREE.Mesh(mergeColoredParts(fallbackParts), this.sharedMat));
+    const rollerGeo = new THREE.CylinderGeometry(0.42, 0.42, 3.1, 12);
+    rollerGeo.rotateZ(Math.PI / 2);
+    const rollerMat = new THREE.MeshStandardMaterial({ color: BRASS, roughness: 0.28, metalness: 0.78 });
+    const rollerMesh = new THREE.Mesh(rollerGeo, rollerMat);
+    rollerMesh.position.set(0, 1.75, -2.2);
+    fallbackPress.add(rollerMesh);
+    this.animatedParts.push({ obj: rollerMesh, kind: 'roller' });
+    g.add(fallbackPress);
+
+    // Mount authentic Sketchfab Antique Printing Press as the cellar centerpiece!
+    mountSketchfabModel(g, 'printing_press', {
+      x: 0,
+      y: 0.02,
+      z: -2.2,
+      targetHeight: 2.75,
+      maxBox: { x: 4.5, z: 3.4 },
+      stripPattern: /Backdrop|FloorA1|FloorA2|Sphere_2|Cube_1/i,
+      tint: new THREE.Color(1.38, 1.32, 1.24),
+      minRoughness: 0.28,
+      envMapIntensity: 1.35,
+      fallback: fallbackPress,
+    });
+
+    // Painted flagstones and old cellar brick (PBR normal + roughness maps)
     this.addPaintedSurfaces(g, {
       flagstones: [{ x: 0, y: 0.004, z: 0.3, w: 15.1, h: 13.2, facing: 'up' }],
       cellar_brick: [
@@ -715,15 +749,6 @@ export class IndoorSceneManager {
         { x: 7.54, y: 3.1, z: 0.3, w: 13.2, h: 6.2, facing: '-x' },
       ],
     });
-
-    // Spinning Brass Ink Roller inside the Rotary Press!
-    const rollerGeo = new THREE.CylinderGeometry(0.42, 0.42, 3.1, 12);
-    rollerGeo.rotateZ(Math.PI / 2);
-    const rollerMat = new THREE.MeshLambertMaterial({ color: BRASS });
-    const rollerMesh = new THREE.Mesh(rollerGeo, rollerMat);
-    rollerMesh.position.set(0, 1.75, -2.2);
-    g.add(rollerMesh);
-    this.animatedParts.push({ obj: rollerMesh, kind: 'roller' });
 
     this.addFloorRing(g, INDOOR_ROOMS.press_cellar.hotspots[0].pos, false);
     this.addFloorRing(g, INDOOR_ROOMS.press_cellar.hotspots[1].pos, true);

@@ -246,7 +246,13 @@ export class ModalController {
       'WASD: Move  •  F: Vehicle / Tram  •  E: Act  •  G: Toss Flyers  •  C: Chalk Slogan  •  Space: Chant / Horn  •  R: Radio  •  M: Mute  •  Esc: Pause',
     );
 
-    artCol.append(titleHeader, splashWrap, controlsStrip);
+    // CC-BY 3D models must credit their makers: the full list lives on credits.html
+    const creditsLink = createElement('a', 'dnw-title-credits-link', '3D model credits');
+    creditsLink.setAttribute('href', './credits.html');
+    creditsLink.setAttribute('target', '_blank');
+    creditsLink.setAttribute('rel', 'noopener');
+
+    artCol.append(titleHeader, splashWrap, controlsStrip, creditsLink);
 
     // Right panel: Character customisation & Launch buttons
     const setupCol = createElement('div', 'dnw-title-setup-col');

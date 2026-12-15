@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { attachGroupOutlines, attachInstancedOutline } from '../outline';
+import { mountSketchfabModel } from '../landmarkModels';
 import {
   buildBicycleGeometry,
   buildDeliveryVanGeometry,
@@ -107,6 +108,12 @@ const VEHICLE_SPECS: Readonly<Record<VehicleKind, VehiclePhysicsSpec>> = {
 const TRAM_STOP_DWELL_SEC = 3.0;
 const TRAM_CRUISE_SPEED = 13.5;
 const HORN_COOLDOWN_SEC = 0.28;
+/**
+ * Beyond this distance from the player a vehicle swaps its detailed 3D model for the cheap
+ * instanced storybook body, so pupils' Chromebooks only draw the models they are close to.
+ */
+const VEHICLE_MODEL_LOD_DIST = 70;
+const VEHICLE_MODEL_LOD_DIST2 = VEHICLE_MODEL_LOD_DIST * VEHICLE_MODEL_LOD_DIST;
 const DISMOUNT_CLEARANCE_RADIUS = 0.7;
 
 interface WheelMount {
@@ -142,6 +149,8 @@ interface VehicleInternal {
   stopWaitSec: number;
   // Visual linkage
   group: THREE.Group | null;
+  sketchfabGroup: THREE.Group | null;
+  sketchfabReady: boolean;
   instIndex: number; // Index into kind-specific InstancedMesh (bikes or trams)
   shadowIndex: number;
   wheelStart: number;
@@ -331,6 +340,8 @@ export class VehicleManager {
   private readonly ambientCabs: AmbientCabInternal[] = [];
   private readonly snapshots: VehicleSnapshot[] = [];
   private activeVehicle: VehicleInternal | null = null;
+  /** Last known player position, used to pick near (3D model) or far (instanced body) vehicles. */
+  private lodViewer: { x: number; z: number } | null = null;
   private hornCooldown = 0;
   private bikeTrickCommands: {
     wheelie: boolean;
@@ -361,17 +372,21 @@ export class VehicleManager {
     this.root = new THREE.Group();
     this.root.name = 'vehicles_root';
 
-    // Shared Edwardian MeshLambertMaterials
+    // Shared Edwardian PBR MeshStandardMaterials
     const vertexColorMat = createVehicleMaterial();
     const buntingTex = createBuntingTexture();
-    const buntingMat = new THREE.MeshLambertMaterial({
+    const buntingMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: buntingTex,
+      roughness: 0.72,
+      metalness: 0.04,
     });
     const vanTex = createVanBannerTexture();
-    const vanBannerMat = new THREE.MeshLambertMaterial({
+    const vanBannerMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: vanTex,
+      roughness: 0.62,
+      metalness: 0.05,
     });
 
     // Count instances per class so InstancedMeshes are exact-sized
@@ -401,39 +416,46 @@ export class VehicleManager {
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x181512,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.28,
       depthWrite: false,
     });
     this.shadowInst = new THREE.InstancedMesh(shadowGeo, shadowMat, totalVehicles);
     this.shadowInst.frustumCulled = false;
     this.root.add(this.shadowInst);
 
-    // 2. Shared spinning wheels (1 draw call for all wheels)
-    // 2. Shared spinning spoked wheels (1 draw call for all wheels)
+    // 2. Shared spinning spoked wheels (1 draw call for procedural/ambient wheels)
     this.wheelInst = new THREE.InstancedMesh(createSpokedWheelGeometry(), vertexColorMat, totalWheels);
     this.wheelInst.frustumCulled = false;
+    this.wheelInst.castShadow = true;
+    this.wheelInst.receiveShadow = true;
     this.root.add(this.wheelInst);
 
-    // 3. Detailed Edwardian Safety Bicycle (1 merged vertex-colored draw call for all bikes!)
+    // 3. Detailed Edwardian Safety Bicycle (procedural fallback until Sketchfab GLB mounts)
     if (bikeCount > 0) {
       const bikeMergedGeo = buildBicycleGeometry();
       this.bikeBodyInst = new THREE.InstancedMesh(bikeMergedGeo, vertexColorMat, bikeCount);
       this.bikeBodyInst.frustumCulled = false;
+      this.bikeBodyInst.castShadow = true;
+      this.bikeBodyInst.receiveShadow = true;
       this.root.add(this.bikeBodyInst);
     }
 
-    // 4. Sculpted 1909 Edwardian Double-Decker Open-Top Tram (1 merged vertex-colored draw call for ALL 3 trams!)
+    // 4. Edwardian Tram fallback until Sketchfab vintage_tram.glb mounts
     const tramMergedGeo = buildTramGeometry();
     this.tramBodyInst = new THREE.InstancedMesh(tramMergedGeo, vertexColorMat, tramCount);
     this.tramBodyInst.frustumCulled = false;
+    this.tramBodyInst.castShadow = true;
+    this.tramBodyInst.receiveShadow = true;
     this.root.add(this.tramBodyInst);
 
-    // 4b. Sculpted 1910 Open-Top Motorcar Body (1 InstancedMesh draw call for ALL borrowable motorcars!)
+    // 4b. Edwardian Motorcar fallback until Sketchfab vintage_motorcar.glb mounts
     if (motorcarCount > 0) {
       const carGeo = buildTourerGeometry();
       this.motorcarBodyInst = new THREE.InstancedMesh(carGeo, vertexColorMat, motorcarCount);
       this.motorcarBodyInst.name = 'borrowable_edwardian_motorcars';
       this.motorcarBodyInst.frustumCulled = false;
+      this.motorcarBodyInst.castShadow = true;
+      this.motorcarBodyInst.receiveShadow = true;
       this.root.add(this.motorcarBodyInst);
     }
 
@@ -488,7 +510,7 @@ export class VehicleManager {
       };
       this.snapshots.push(snapshot);
 
-      this.vehicles.push({
+      const vehRec: VehicleInternal = {
         id: sp.id,
         kind: sp.kind,
         x: sp.position.x,
@@ -507,12 +529,57 @@ export class VehicleManager {
         splineT: 0,
         stopWaitSec: 0,
         group,
+        sketchfabGroup: null,
+        sketchfabReady: false,
         instIndex,
         shadowIndex: nextShadowIdx,
         wheelStart: nextWheelIdx,
         wheelMounts: mounts,
         snapshot,
-      });
+      };
+
+      // Mount Sketchfab 3D GLB vehicles over procedural fallbacks
+      const sfRoot = new THREE.Group();
+      sfRoot.name = `sf_vehicle_${sp.id}`;
+      this.root.add(sfRoot);
+      vehRec.sketchfabGroup = sfRoot;
+
+      if (sp.kind === 'motorcar') {
+        mountSketchfabModel(sfRoot, 'vintage_motorcar', {
+          targetLength: 3.9,
+          maxBox: { x: 2.1, y: 2.35 },
+          envMapIntensity: 1.2,
+          minRoughness: 0.18,
+          onMounted: () => {
+            vehRec.sketchfabReady = true;
+            this.syncAllVisuals();
+          },
+        });
+      } else if (sp.kind === 'bicycle') {
+        mountSketchfabModel(sfRoot, 'vintage_bicycle', {
+          targetLength: 1.85,
+          maxBox: { y: 1.2 },
+          envMapIntensity: 1.15,
+          onMounted: () => {
+            vehRec.sketchfabReady = true;
+            this.syncAllVisuals();
+          },
+        });
+      } else if (sp.kind === 'delivery_van') {
+        mountSketchfabModel(sfRoot, 'delivery_van', {
+          rotY: Math.PI / 2,
+          targetLength: 4.5,
+          maxBox: { x: 2.3, y: 2.75 },
+          envMapIntensity: 1.1,
+          fallback: group ?? undefined,
+          onMounted: () => {
+            vehRec.sketchfabReady = true;
+            this.syncAllVisuals();
+          },
+        });
+      }
+
+      this.vehicles.push(vehRec);
       nextShadowIdx += 1;
       nextWheelIdx += mounts.length;
     }
@@ -520,7 +587,7 @@ export class VehicleManager {
       this.motorcarBodyInst.instanceColor.needsUpdate = true;
     }
 
-    // Instantiate 3 live autonomous Double-Decker Edwardian Trams (Tram 1 rolls right past Bookshop/Princes Parade shortly after launch!)
+    // Instantiate 3 live autonomous Edwardian Trams (upgraded with Sketchfab vintage_tram.glb)
     const initialTramTs = [0.93, 0.27, 0.60];
     for (let i = 0; i < tramCount; i += 1) {
       const startT = initialTramTs[i];
@@ -537,7 +604,11 @@ export class VehicleManager {
       };
       this.snapshots.push(snapshot);
 
-      this.vehicles.push({
+      const tramSf = new THREE.Group();
+      tramSf.name = `sf_${id}`;
+      this.root.add(tramSf);
+
+      const tramRec: VehicleInternal = {
         id,
         kind: 'tram',
         x: sample.x,
@@ -556,12 +627,27 @@ export class VehicleManager {
         splineT: startT,
         stopWaitSec: 0,
         group: null,
+        sketchfabGroup: tramSf,
+        sketchfabReady: false,
         instIndex: i,
         shadowIndex: nextShadowIdx,
         wheelStart: nextWheelIdx,
         wheelMounts: TRAM_WHEELS,
         snapshot,
+      };
+
+      mountSketchfabModel(tramSf, 'vintage_tram', {
+        stripPattern: /Plane001/i,
+        targetLength: 8.6,
+        maxBox: { x: 2.8, y: 4.1 },
+        envMapIntensity: 1.15,
+        onMounted: () => {
+          tramRec.sketchfabReady = true;
+          this.syncAllVisuals();
+        },
       });
+
+      this.vehicles.push(tramRec);
       nextShadowIdx += 1;
       nextWheelIdx += TRAM_WHEELS.length;
     }
@@ -571,6 +657,8 @@ export class VehicleManager {
     this.ambientCabInst = new THREE.InstancedMesh(cabGeo, vertexColorMat, ambientCabCount);
     this.ambientCabInst.name = 'ambient_edwardian_cabs';
     this.ambientCabInst.frustumCulled = false;
+    this.ambientCabInst.castShadow = true;
+    this.ambientCabInst.receiveShadow = true;
     this.root.add(this.ambientCabInst);
 
     // v2.2 ink outlines on the big vehicle bodies (bicycles stay outline-free: too thin)
@@ -805,6 +893,9 @@ export class VehicleManager {
     playerPos?: Vec2,
   ): { hornTriggered?: SfxName; fenderBump?: boolean } {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
+    if (playerPos && Number.isFinite(playerPos.x) && Number.isFinite(playerPos.z)) {
+      this.lodViewer = { x: playerPos.x, z: playerPos.z };
+    }
     this.updateResult.hornTriggered = undefined;
     this.updateResult.fenderBump = false;
 
@@ -1166,6 +1257,15 @@ export class VehicleManager {
       const sinH = Math.sin(v.heading);
       const cosH = Math.cos(v.heading);
 
+      // Near vehicles (and the one being driven) show the detailed model; far ones the instanced body.
+      // The delivery van has no instanced body, so it always keeps its model once loaded.
+      let showModel = v.sketchfabReady;
+      if (showModel && v.kind !== 'delivery_van' && v !== this.activeVehicle && this.lodViewer) {
+        const dx = v.x - this.lodViewer.x;
+        const dz = v.z - this.lodViewer.z;
+        showModel = dx * dx + dz * dz < VEHICLE_MODEL_LOD_DIST2;
+      }
+
       // 1. Update contact shadow
       dummy.rotation.order = 'YXZ';
       dummy.position.set(v.x, 0.035, v.z);
@@ -1174,9 +1274,16 @@ export class VehicleManager {
       dummy.updateMatrix();
       this.shadowInst.setMatrixAt(v.shadowIndex, dummy.matrix);
 
-      // 2. Update spinning wheels
+      // 2. Update spinning wheels (zero-scale procedural wheels once Sketchfab GLB with built-in wheels mounts)
       const mounts = v.wheelMounts;
       for (let w = 0; w < mounts.length; w += 1) {
+        if (showModel) {
+          dummy.position.set(0, -100, 0);
+          dummy.scale.set(0, 0, 0);
+          dummy.updateMatrix();
+          this.wheelInst.setMatrixAt(v.wheelStart + w, dummy.matrix);
+          continue;
+        }
         const m = mounts[w];
         // Local +X is (cosH, -sinH), local +Z is (sinH, cosH)
         const wx = v.x + cosH * m.localX + sinH * m.localZ;
@@ -1189,13 +1296,26 @@ export class VehicleManager {
         this.wheelInst.setMatrixAt(v.wheelStart + w, dummy.matrix);
       }
 
-      // 3. Update vehicle body
+      // 3. Update vehicle body (and Sketchfab GLB group when loaded)
+      const bodyScale = showModel ? 0 : 1;
+      if (v.sketchfabGroup) {
+        v.sketchfabGroup.visible = showModel;
+        if (v.kind === 'bicycle') {
+          v.sketchfabGroup.rotation.order = 'YXZ';
+          v.sketchfabGroup.position.set(v.x, v.trickHop + Math.abs(Math.sin(v.trickPitch)) * 0.12, v.z);
+          v.sketchfabGroup.rotation.set(-v.trickPitch, v.heading, 0);
+        } else {
+          v.sketchfabGroup.position.set(v.x, 0, v.z);
+          v.sketchfabGroup.rotation.set(0, v.heading, 0);
+        }
+      }
+
       if (v.kind === 'bicycle') {
         if (this.bikeBodyInst && v.instIndex >= 0) {
           dummy.rotation.order = 'YXZ';
           dummy.position.set(v.x, v.trickHop + Math.abs(Math.sin(v.trickPitch)) * 0.12, v.z);
           dummy.rotation.set(-v.trickPitch, v.heading, 0);
-          dummy.scale.set(1, 1, 1);
+          dummy.scale.set(bodyScale, bodyScale, bodyScale);
           dummy.updateMatrix();
           this.bikeBodyInst.setMatrixAt(v.instIndex, dummy.matrix);
           dummy.rotation.order = 'XYZ';
@@ -1204,7 +1324,7 @@ export class VehicleManager {
         if (this.motorcarBodyInst && v.instIndex >= 0) {
           dummy.position.set(v.x, 0, v.z);
           dummy.rotation.set(0, v.heading, 0);
-          dummy.scale.set(1, 1, 1);
+          dummy.scale.set(bodyScale, bodyScale, bodyScale);
           dummy.updateMatrix();
           this.motorcarBodyInst.setMatrixAt(v.instIndex, dummy.matrix);
         }
@@ -1213,8 +1333,7 @@ export class VehicleManager {
           v.group.rotation.y = v.heading;
         }
       } else if (v.kind === 'tram') {
-        // Double-decker Edwardian tram (1 merged vertex-colored instanced mesh)
-        dummy.scale.set(1, 1, 1);
+        dummy.scale.set(bodyScale, bodyScale, bodyScale);
         dummy.rotation.set(0, v.heading, 0);
         dummy.position.set(v.x, 0, v.z);
         dummy.updateMatrix();
@@ -1265,18 +1384,19 @@ export class VehicleManager {
   }
 
   private buildDeliveryVanMesh(
-    vertexColorMat: THREE.MeshLambertMaterial,
-    bannerMat: THREE.MeshLambertMaterial,
+    vertexColorMat: THREE.MeshStandardMaterial,
+    bannerMat: THREE.MeshStandardMaterial,
   ): THREE.Group {
     const group = new THREE.Group();
     group.name = 'press_delivery_van';
 
     const bodyMerged = buildDeliveryVanGeometry();
     const vanBody = new THREE.Mesh(bodyMerged, vertexColorMat);
+    vanBody.castShadow = true;
+    vanBody.receiveShadow = true;
     group.add(vanBody);
     attachGroupOutlines(vanBody, 0.04);
 
-    // "VOTES FOR WOMEN" side panel board (1 draw call)
     // "VOTES FOR WOMEN" boards on both sides of the cargo box (1 draw call)
     const boardL = new THREE.PlaneGeometry(2.42, 0.82);
     boardL.rotateY(Math.PI / 2);
