@@ -12,13 +12,16 @@ import {
 
 /**
  * The cast's wardrobe: how the player's outfits, the citizens, the constables, Inspector
- * MacLeod and the marchers look in the storybook character system.
+ * MacLeod, the named mission givers, Parliament MPs and the marchers look in the
+ * sculpted Edwardian storybook character system.
  */
 
 export const SKIN_TONES = [0xf0c9a8, 0xe3b48f, 0xf5d6bd, 0xd29c76, 0xb98260, 0x8d5a3c];
 const HAIR = [0x3b281c, 0x5a3a22, 0x2a1d16, 0x8a5a2e, 0xb08a52, 0x6b6560, 0xa33f1f];
 
-const LADY_COATS = [0x5b3a5e, 0x2f4a6b, 0x4f5d47, 0x7c3b4b, 0x8a6f52, 0x2c4a4a, 0xe8dcc4, 0x6b5b8a, 0x3d5a40, 0xa05a3c];
+const LADY_COATS = [
+  0x5b3a5e, 0x2f4a6b, 0x4f5d47, 0x7c3b4b, 0x8a6f52, 0x2c4a4a, 0xe8dcc4, 0x6b5b8a, 0x3d5a40, 0xa05a3c, 0x6e2d42, 0x3d4f6b,
+];
 const LADY_SKIRTS = [0x2b2b3a, 0x3c2e2a, 0x26384a, 0x4a3a2a, 0x2e3d2e, 0x5a2a36, 0x6b5a48];
 const LADY_HATS = [0x3a2a3e, 0xe6cb88, 0x5c2d48, 0xf0e6d0, 0x2a3a4e, 0x7a2a3a, 0x3f5e47];
 const RIBBONS = [0x1d7a43, 0xb3261e, 0x5b1f7a, 0xe8b53a, 0xf2e9d8, 0x2a4a8a, 0xd77a8a];
@@ -51,7 +54,7 @@ export const SASH_PATTERNS: Record<SashColor, CharPatternId> = {
   gude_cause_gold: CharPattern.gudeCause,
 };
 
-/** The player's six outfits, keeping the colours of the old avatar. */
+/** The player's six Edwardian outfits with period tailoring and suffrage badges. */
 export function playerLook(custom: PlayerCustomization): CharacterLook {
   const sash = SASH_PATTERNS[custom.sashColor] ?? CharPattern.wspu;
   const base = { skin: 0xe8bfa0, hair: 0x3b281c };
@@ -62,7 +65,7 @@ export function playerLook(custom: PlayerCustomization): CharacterLook {
         body: CharBody.lady,
         hat: CharHat.boater,
         sash,
-        extras: 0,
+        extras: CharExtra.rosette,
         colours: colours({ ...base, coat: 0xf2ede0, lower: 0x1d4d3a, hat: 0xe6cb88, accent: 0x1b7a43, shirt: 0xffffff }),
       };
     case 'tweed_cap':
@@ -70,7 +73,7 @@ export function playerLook(custom: PlayerCustomization): CharacterLook {
         body: CharBody.lady,
         hat: CharHat.flatCap,
         sash,
-        extras: 0,
+        extras: CharExtra.rosette | CharExtra.buttons,
         colours: colours({ ...base, coat: 0x6e5842, lower: 0x3a4a3a, hat: 0x5d4a37, accent: 0x8a3a2a, shirt: 0xeadfc8 }),
       };
     case 'fishwife_shawl':
@@ -88,7 +91,7 @@ export function playerLook(custom: PlayerCustomization): CharacterLook {
         body: CharBody.lady,
         hat: CharHat.mortarboard,
         sash,
-        extras: CharExtra.hood,
+        extras: CharExtra.hood | CharExtra.glasses,
         colours: colours({ ...base, coat: 0x1c1b22, lower: 0x141318, hat: 0x1b1a20, accent: 0xd9a520, cape: 0x6a1b9a }),
       };
     case 'tartan_cloak':
@@ -96,7 +99,7 @@ export function playerLook(custom: PlayerCustomization): CharacterLook {
         body: CharBody.lady,
         hat: CharHat.tam,
         sash,
-        extras: CharExtra.cape,
+        extras: CharExtra.cape | CharExtra.rosette,
         capePattern: CharPattern.redTartan,
         colours: colours({ ...base, coat: 0x24324a, lower: 0x1d3b2c, hat: 0x1f2a4a, accent: 0xa61e22 }),
       };
@@ -106,13 +109,13 @@ export function playerLook(custom: PlayerCustomization): CharacterLook {
         body: CharBody.lady,
         hat: CharHat.picture,
         sash,
-        extras: 0,
+        extras: CharExtra.rosette,
         colours: colours({ ...base, coat: 0x2e354f, lower: 0x252b40, hat: 0x4b1d66, accent: 0x1b7a43 }),
       };
   }
 }
 
-/** A random Edwardian passer-by: ladies, gentlemen and working folk. */
+/** A random Edwardian passer-by: ladies, gentlemen and working folk with varied period accessories. */
 export function citizenLook(rand: () => number): CharacterLook {
   const skin = pick(rand, SKIN_TONES);
   const hair = pick(rand, HAIR);
@@ -120,29 +123,47 @@ export function citizenLook(rand: () => number): CharacterLook {
   if (r < 0.5) {
     const hat = pick<CharHatId>(rand, [CharHat.picture, CharHat.picture, CharHat.bonnet, CharHat.boater, CharHat.none]);
     const market = rand() < 0.2;
+    const hasShawl = !market && rand() < 0.16;
+    const hasBag = !market && rand() < 0.42;
+    const hasGlasses = rand() < 0.14;
+    const capeColour = pick(rand, [0x4c2d3a, 0x2d4454, 0x6b5842, 0x3f4c3a]);
     return {
       body: CharBody.lady,
       hat,
       sash: CharPattern.none,
-      extras: market ? CharExtra.apron : 0,
+      extras:
+        (market ? CharExtra.apron : 0) |
+        (hasShawl ? CharExtra.cape : 0) |
+        (hasBag ? CharExtra.handbag : 0) |
+        (hasGlasses ? CharExtra.glasses : 0),
       colours: colours({
         skin,
         hair,
         coat: pick(rand, LADY_COATS),
         lower: pick(rand, LADY_SKIRTS),
-        hat: pick(rand, LADY_HATS),
+        hat: hat === CharHat.boater ? 0xe6cb88 : pick(rand, LADY_HATS),
         accent: pick(rand, RIBBONS),
+        cape: capeColour,
         shirt: market ? 0xf4efe4 : pick(rand, [0xf4efe4, 0xf8f0dc, 0xe8e0f0]),
       }),
     };
   }
   if (r < 0.82) {
     const hat = pick<CharHatId>(rand, [CharHat.bowler, CharHat.bowler, CharHat.topHat, CharHat.boater]);
+    const hasMoustache = rand() < 0.5;
+    const hasBeard = rand() < 0.22;
+    const hasWatchChain = rand() < 0.45;
+    const hasGlasses = rand() < 0.18;
     return {
       body: CharBody.gent,
       hat,
       sash: CharPattern.none,
-      extras: (rand() < 0.45 ? CharExtra.moustache : 0) | (rand() < 0.3 ? CharExtra.buttons : 0),
+      extras:
+        (hasMoustache ? CharExtra.moustache : 0) |
+        (hasBeard ? CharExtra.beard : 0) |
+        (hasWatchChain ? CharExtra.watchChain : 0) |
+        (hasGlasses ? CharExtra.glasses : 0) |
+        (rand() < 0.35 ? CharExtra.buttons : 0),
       colours: colours({
         skin,
         hair,
@@ -158,7 +179,10 @@ export function citizenLook(rand: () => number): CharacterLook {
     body: CharBody.worker,
     hat: CharHat.flatCap,
     sash: CharPattern.none,
-    extras: rand() < 0.5 ? CharExtra.moustache : 0,
+    extras:
+      (rand() < 0.55 ? CharExtra.moustache : 0) |
+      (rand() < 0.25 ? CharExtra.beard : 0) |
+      (rand() < 0.25 ? CharExtra.buttons : 0),
     colours: colours({
       skin,
       hair,
@@ -170,9 +194,9 @@ export function citizenLook(rand: () => number): CharacterLook {
   };
 }
 
-/** Pins a purple, white and green sash on a won-over citizen. */
+/** Pins a purple, white and green sash and rosette on a won-over citizen. */
 export function withSash(look: CharacterLook, sash: CharPatternId = CharPattern.wspu): CharacterLook {
-  return { ...look, sash };
+  return { ...look, sash, extras: look.extras | (sash !== CharPattern.none ? CharExtra.rosette : 0) };
 }
 
 export function constableLook(rand: () => number): CharacterLook {
@@ -180,7 +204,7 @@ export function constableLook(rand: () => number): CharacterLook {
     body: CharBody.constable,
     hat: CharHat.helmet,
     sash: CharPattern.none,
-    extras: CharExtra.buttons | (rand() < 0.6 ? CharExtra.moustache : 0),
+    extras: CharExtra.buttons | CharExtra.watchChain | (rand() < 0.65 ? CharExtra.moustache : 0),
     colours: colours({
       skin: pick(rand, SKIN_TONES.slice(0, 4)),
       hair: pick(rand, HAIR.slice(0, 5)),
@@ -196,25 +220,25 @@ export const MACLEOD_LOOK: CharacterLook = {
   body: CharBody.constable,
   hat: CharHat.helmet,
   sash: CharPattern.none,
-  extras: CharExtra.buttons | CharExtra.moustache,
+  extras: CharExtra.buttons | CharExtra.moustache | CharExtra.watchChain,
   colours: colours({
     skin: 0xe0b08e,
     hair: 0x6b6560,
-    coat: 0x23232b,
-    lower: 0x1c1c22,
-    hat: 0x15151b,
+    coat: 0x20222c,
+    lower: 0x1a1c24,
+    hat: 0x151720,
     accent: 0xd9a83c,
   }),
 };
 
-/** Grand March marchers: white dresses, suffrage sashes, hats trimmed in the colours. */
+/** Grand March marchers: white dresses, suffrage sashes, rosettes and hats trimmed in the colours. */
 export function marcherLook(rand: () => number): CharacterLook {
   const hat = pick<CharHatId>(rand, [CharHat.picture, CharHat.picture, CharHat.boater, CharHat.bonnet]);
   return {
     body: CharBody.lady,
     hat,
     sash: CharPattern.wspu,
-    extras: 0,
+    extras: CharExtra.rosette,
     colours: colours({
       skin: pick(rand, SKIN_TONES),
       hair: pick(rand, HAIR),
@@ -228,24 +252,25 @@ export function marcherLook(rand: () => number): CharacterLook {
 }
 
 /**
- * The named mission-givers. Emmeline Pankhurst in deep purple with a plumed hat and the
- * WSPU sash; Dr Elsie Inglis in Scottish green tweed with the suffragists' red, white and
- * green; Marion Wallace Dunlop, the artist, in navy with a purple hat; Inspector MacLeod
- * in his dark tunic and helmet.
+ * The named mission-givers, tailored to match their illustrated briefing portraits:
+ * - Emmeline Pankhurst: deep purple plumed picture hat, tailored dark jacket, cameo & WSPU rosette/sash
+ * - Dr Elsie Inglis: round gold spectacles, Scottish green tweed jacket, crisp white collar & NUWSS rosette/sash
+ * - Marion Wallace Dunlop: navy coat & draped artist's cape, plum hat, WSPU rosette/sash
+ * - Inspector MacLeod: dark navy custodian tunic, epaulettes, handlebar moustache & gold whistle chain
  */
 export const MAIN_CHARACTER_LOOKS: Record<'pankhurst' | 'inglis' | 'dunlop' | 'macleod', CharacterLook> = {
   pankhurst: {
     body: CharBody.lady,
     hat: CharHat.picture,
     sash: CharPattern.wspu,
-    extras: 0,
+    extras: CharExtra.rosette,
     colours: colours({
       skin: 0xf0cdb0,
       hair: 0x4a3426,
       coat: 0x3d2b52,
       lower: 0x2a1f38,
-      hat: 0x2b2233,
-      accent: 0x8e44ad,
+      hat: 0x4a1d6e,
+      accent: 0x1b7a43,
       shirt: 0xf6f0f8,
     }),
   },
@@ -253,12 +278,12 @@ export const MAIN_CHARACTER_LOOKS: Record<'pankhurst' | 'inglis' | 'dunlop' | 'm
     body: CharBody.lady,
     hat: CharHat.boater,
     sash: CharPattern.suffragist,
-    extras: 0,
+    extras: CharExtra.glasses | CharExtra.rosette,
     colours: colours({
       skin: 0xeec3a2,
       hair: 0x5a4030,
-      coat: 0x2f4a3a,
-      lower: 0x223428,
+      coat: 0x2b4a3a,
+      lower: 0x20352a,
       hat: 0xd9c08a,
       accent: 0xb71c1c,
       shirt: 0xf4efe4,
@@ -268,7 +293,7 @@ export const MAIN_CHARACTER_LOOKS: Record<'pankhurst' | 'inglis' | 'dunlop' | 'm
     body: CharBody.lady,
     hat: CharHat.picture,
     sash: CharPattern.wspu,
-    extras: CharExtra.cape,
+    extras: CharExtra.cape | CharExtra.rosette,
     colours: colours({
       skin: 0xf2d0b6,
       hair: 0x8a5a2e,
@@ -283,14 +308,19 @@ export const MAIN_CHARACTER_LOOKS: Record<'pankhurst' | 'inglis' | 'dunlop' | 'm
   macleod: MACLEOD_LOOK,
 };
 
-/** A Member of Parliament in 1909: dark frock coat, some keeping their top hats on in the Chamber. */
+/** A Member of Parliament in 1909: dark frock coat, watch chains, spectacles, beards and top hats. */
 export function mpLook(rand: () => number): CharacterLook {
   const hat = rand() < 0.4 ? CharHat.topHat : CharHat.none;
   return {
     body: CharBody.gent,
     hat,
     sash: CharPattern.none,
-    extras: (rand() < 0.55 ? CharExtra.moustache : 0) | CharExtra.buttons,
+    extras:
+      (rand() < 0.55 ? CharExtra.moustache : 0) |
+      (rand() < 0.3 ? CharExtra.beard : 0) |
+      (rand() < 0.25 ? CharExtra.glasses : 0) |
+      (rand() < 0.55 ? CharExtra.watchChain : 0) |
+      CharExtra.buttons,
     colours: colours({
       skin: pick(rand, SKIN_TONES.slice(0, 4)),
       hair: pick(rand, [0x3b281c, 0x6b6560, 0x9a948c, 0x2a1d16, 0xc8c2b8]),
@@ -303,12 +333,12 @@ export function mpLook(rand: () => number): CharacterLook {
   };
 }
 
-/** Mr Speaker: black court dress and the full white wig. */
+/** Mr Speaker: black court dress, watch chain and the full white wig. */
 export const SPEAKER_LOOK: CharacterLook = {
   body: CharBody.gent,
   hat: CharHat.none,
   sash: CharPattern.none,
-  extras: CharExtra.buttons,
+  extras: CharExtra.buttons | CharExtra.watchChain,
   colours: colours({
     skin: 0xf0c9a8,
     hair: 0xf2eee4,

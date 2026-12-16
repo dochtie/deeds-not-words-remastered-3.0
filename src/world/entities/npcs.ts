@@ -1375,7 +1375,9 @@ export class NpcManager {
     // A cheering person bounces on the spot with a little hop of the knees
     const legL = isCheering ? -0.15 : swing;
     const legR = isCheering ? 0.15 : -swing;
-    if (!this.crowd.push(slot, this.poseMatrix, legL, legR, leftArm, rightArm, leftRoll, rightRoll)) return;
+    // Gentle idle head glance when standing still so street crowds feel alive
+    const headYaw = amp < 0.25 && !isCheering ? Math.sin(this.elapsedTime * 0.9 + slot * 1.7) * 0.22 : 0;
+    if (!this.crowd.push(slot, this.poseMatrix, legL, legR, leftArm, rightArm, leftRoll, rightRoll, headYaw)) return;
 
     // Contact shadow for everyone drawn (packed to the front of its buffer)
     const dummy = this.dummy;
@@ -1394,7 +1396,7 @@ export class NpcManager {
     this.crowd.begin();
     this.shadowCount = 0;
 
-    // 1. Citizens
+    // 1. Citizens (subtle organic height variation 0.95..1.05 so crowds never read as identical clones)
     for (let i = 0; i < this.citizens.length; i += 1) {
       const c = this.citizens[i];
       const startled = c.startleTimer > 0;
@@ -1405,6 +1407,7 @@ export class NpcManager {
         : cheering
           ? Math.abs(Math.sin(this.elapsedTime * 9.5 + i)) * 0.2
           : Math.abs(Math.cos(c.walkPhase)) * 0.04;
+      const citizenHeight = 0.95 + ((i * 37) % 11) * 0.01;
       this.writeHumanoidPose(
         c.slotIndex,
         c.x,
@@ -1413,7 +1416,7 @@ export class NpcManager {
         c.walkPhase,
         bob,
         cheering || startled,
-        1.0,
+        citizenHeight,
         false,
         dt,
       );
