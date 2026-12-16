@@ -913,6 +913,21 @@ body.dyslexia-mode .dnw-toggle-desc {
   color: var(--dnw-purple);
 }
 
+.dnw-title-guide-link {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 8px 16px;
+  background: var(--dnw-brass);
+  color: var(--dnw-ink);
+  font-size: 15px;
+  font-weight: 900;
+  text-decoration: none;
+}
+
+.dnw-title-guide-link:hover {
+  background: #e8ad3a;
+}
+
 .dnw-title-splash-frame {
   flex: 1 1 auto;
   min-height: 0;

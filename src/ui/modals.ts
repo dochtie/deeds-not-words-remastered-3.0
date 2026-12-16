@@ -47,6 +47,9 @@ export interface ModalCallbacks {
   onOpenMultiplayer(customization: PlayerCustomization, pupilName: string): void;
 }
 
+/** The free teacher guide PDF, hosted with the class arcade. */
+const TEACHER_GUIDE_URL = 'https://mrwilliams.co.uk/docs/deeds-not-words-teacher-guide.pdf';
+
 const DISTRICT_NAMES: Readonly<Record<DistrictId, string>> = CITY_LAYOUT.districts.reduce(
   (acc, d) => {
     acc[d.id] = d.name;
@@ -228,7 +231,13 @@ export class ModalController {
       'dnw-title-subtitle',
       'Votes for Women • An Edwardian Open-World Social Justice Adventure for P7',
     );
-    titleHeader.append(ribbon, titleH1, titleSub);
+    // Teacher guide: kept big and near the top so teachers spot it straight away
+    const guideLink = createElement('a', 'dnw-btn dnw-title-guide-link', '📘 Teacher Guide (free PDF)');
+    guideLink.setAttribute('href', TEACHER_GUIDE_URL);
+    guideLink.setAttribute('target', '_blank');
+    guideLink.setAttribute('rel', 'noopener');
+    guideLink.dataset.testid = 'link-teacher-guide';
+    titleHeader.append(ribbon, titleH1, titleSub, guideLink);
 
     const splashWrap = createElement('div', 'dnw-title-splash-frame');
     const splashImg = document.createElement('img');
